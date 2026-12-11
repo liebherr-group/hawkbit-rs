@@ -48,18 +48,8 @@ impl CancelAction {
         finished: Finished,
         details: Vec<&str>,
     ) -> Result<(), Error> {
-        let id = self.id().await?;
-
-        send_feedback_internal::<bool>(
-            &self.client,
-            &self.url,
-            &id,
-            execution,
-            finished,
-            None,
-            details,
-        )
-        .await
+        send_feedback_internal::<bool>(&self.client, &self.url, execution, finished, None, details)
+            .await
     }
 }
 

@@ -59,7 +59,6 @@ pub enum Finished {
 pub(crate) async fn send_feedback_internal<T: Serialize>(
     client: &Client,
     url: &str,
-    id: &str,
     execution: Execution,
     finished: Finished,
     progress: Option<T>,
@@ -75,7 +74,7 @@ pub(crate) async fn send_feedback_internal<T: Serialize>(
     url.set_query(None);
 
     let details = details.iter().map(|m| m.to_string()).collect();
-    let feedback = Feedback::new(id, execution, finished, progress, details);
+    let feedback = Feedback::new(execution, finished, progress, details);
 
     let reply = client.post(url.to_string()).json(&feedback).send().await?;
     reply.error_for_status()?;
