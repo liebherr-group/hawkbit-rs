@@ -9,9 +9,18 @@ use crate::ddi::common::{Execution, Finished};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Feedback<T: Serialize> {
-    id: String,
     status: Status<T>,
+    timestamp: u64,
 }
+
+/// The time of the event, in milliseconds since the epoch.
+fn timestamp_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Serialize)]
 struct Status<T: Serialize> {
     execution: Execution,
@@ -28,19 +37,18 @@ pub struct ResultT<T: Serialize> {
 
 impl<T: Serialize> Feedback<T> {
     pub(crate) fn new(
-        id: &str,
         execution: Execution,
         finished: Finished,
         progress: Option<T>,
         details: Vec<String>,
     ) -> Self {
         Self {
-            id: id.to_string(),
             status: Status {
                 execution,
                 details,
                 result: ResultT { finished, progress },
             },
+            timestamp: timestamp_millis(),
         }
     }
 }

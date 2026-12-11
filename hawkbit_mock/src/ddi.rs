@@ -28,6 +28,7 @@ use std::{
     path::PathBuf,
 };
 
+use httpmock::HttpMockRequest;
 use httpmock::{
     Method::{GET, POST, PUT},
     Mock, MockExt, MockServer,
@@ -38,6 +39,13 @@ use serde_json::{json, Map, Value};
 use hawkbit::ddi::{
     ClientAuthorization, ConfirmationResponse, Execution, Finished, MaintenanceWindow, Type,
 };
+
+/// An action feedback has a timestamp (its value depends on the time of the test) and no `id`,
+/// which is not part of the DDI schema.
+fn has_timestamp_and_no_id(request: &HttpMockRequest) -> bool {
+    let body: Value = serde_json::from_slice(request.body_ref()).unwrap_or(Value::Null);
+    body["timestamp"].is_u64() && body.get("id").is_none()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 /// Authorization method that is required in requests by the target
@@ -479,7 +487,6 @@ impl Target {
         self.server.mock(|when, then| {
             let expected = match progress {
                 Some(progress) => json!({
-                    "id": deployment_id,
                     "status": {
                         "result": {
                             "progress": progress,
@@ -490,7 +497,6 @@ impl Target {
                     },
                 }),
                 None => json!({
-                    "id": deployment_id,
                     "status": {
                         "result": {
                             "finished": finished
@@ -508,7 +514,8 @@ impl Target {
                     self.tenant, self.name, deployment_id
                 ))
                 .header("Content-Type", "application/json")
-                .json_body(expected);
+                .json_body_includes(expected.to_string())
+                .is_true(has_timestamp_and_no_id);
 
             match &self.client_auth {
                 ClientAuthorization::None => { /* do not require Authorization header */ }
@@ -685,7 +692,6 @@ impl Target {
     ) -> Mock<'_> {
         self.server.mock(|when, then| {
             let expected = json!({
-                "id": cancel_id,
                 "status": {
                     "result": {
                         "finished": finished
@@ -702,7 +708,8 @@ impl Target {
                     self.tenant, self.name, cancel_id
                 ))
                 .header("Content-Type", "application/json")
-                .json_body(expected);
+                .json_body_includes(expected.to_string())
+                .is_true(has_timestamp_and_no_id);
 
             match &self.client_auth {
                 ClientAuthorization::None => { /* do not require Authorization header */ }

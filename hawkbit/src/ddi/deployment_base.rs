@@ -302,7 +302,6 @@ impl Update {
         send_feedback_internal(
             &self.client,
             &self.url,
-            &self.info.id,
             execution,
             finished,
             Some(progress),
@@ -320,16 +319,8 @@ impl Update {
         finished: Finished,
         details: Vec<&str>,
     ) -> Result<(), Error> {
-        send_feedback_internal::<bool>(
-            &self.client,
-            &self.url,
-            &self.info.id,
-            execution,
-            finished,
-            None,
-            details,
-        )
-        .await
+        send_feedback_internal::<bool>(&self.client, &self.url, execution, finished, None, details)
+            .await
     }
 }
 
