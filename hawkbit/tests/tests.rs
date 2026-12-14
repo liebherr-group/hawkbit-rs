@@ -176,8 +176,8 @@ async fn deployment() {
     let update = update.fetch().await.expect("failed to fetch update info");
     assert_eq!(target.deployment_hits(), 1);
     assert_eq!(update.action_id(), "10");
-    assert_eq!(update.download_type(), Type::Forced);
-    assert_eq!(update.update_type(), Type::Attempt);
+    assert_eq!(update.download_type(), Some(Type::Forced));
+    assert_eq!(update.update_type(), Some(Type::Attempt));
     assert_eq!(
         update.maintenance_window(),
         Some(MaintenanceWindow::Available)
@@ -204,7 +204,7 @@ async fn deployment() {
 
         let art = chunk.artifacts().next().unwrap();
         assert_eq!(art.filename(), "test.txt");
-        assert_eq!(art.size(), 11);
+        assert_eq!(art.size(), Some(11));
 
         let out_dir = TempDir::new("test-hawkbitrs").expect("Failed to create temp dir");
         let artifacts = chunk
@@ -219,16 +219,19 @@ async fn deployment() {
         assert!(p.exists());
 
         #[cfg(feature = "hash-md5")]
-        assert_eq!(artifacts[0].md5(), "5eb63bbbe01eeed093cb22bb8f5acdc3");
+        assert_eq!(
+            artifacts[0].md5().as_deref(),
+            Some("5eb63bbbe01eeed093cb22bb8f5acdc3")
+        );
         #[cfg(feature = "hash-sha1")]
         assert_eq!(
-            artifacts[0].sha1(),
-            "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed"
+            artifacts[0].sha1().as_deref(),
+            Some("2aae6c35c94fcfb415dbe95f408b9ce91ee846ed")
         );
         #[cfg(feature = "hash-sha256")]
         assert_eq!(
-            artifacts[0].sha256(),
-            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+            artifacts[0].sha256().as_deref(),
+            Some("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
         );
 
         #[cfg(feature = "hash-md5")]
@@ -286,8 +289,8 @@ async fn resume_download() {
     let update = update.fetch().await.expect("failed to fetch update info");
     assert_eq!(target.deployment_hits(), 1);
     assert_eq!(update.action_id(), "10");
-    assert_eq!(update.download_type(), Type::Forced);
-    assert_eq!(update.update_type(), Type::Attempt);
+    assert_eq!(update.download_type(), Some(Type::Forced));
+    assert_eq!(update.update_type(), Some(Type::Attempt));
     assert_eq!(
         update.maintenance_window(),
         Some(MaintenanceWindow::Available)
@@ -300,7 +303,7 @@ async fn resume_download() {
 
     let art = chunk.artifacts().next().unwrap();
     assert_eq!(art.filename(), "test.txt");
-    assert_eq!(art.size(), 11);
+    assert_eq!(art.size(), Some(11));
 
     let out_dir = TempDir::new("test-hawkbitrs").expect("Failed to create temp dir");
     let mut partial_download_file = out_dir.path().to_path_buf();
@@ -610,7 +613,7 @@ async fn wrong_checksums() {
     );
 
     #[cfg(feature = "hash-md5")]
-    assert_eq!(downloaded.md5(), "badger".to_string());
+    assert_eq!(downloaded.md5().as_deref(), Some("badger"));
 
     #[cfg(feature = "hash-sha1")]
     assert_matches!(
@@ -619,7 +622,7 @@ async fn wrong_checksums() {
     );
 
     #[cfg(feature = "hash-sha1")]
-    assert_eq!(downloaded.sha1(), "badger".to_string());
+    assert_eq!(downloaded.sha1().as_deref(), Some("badger"));
 
     #[cfg(feature = "hash-sha256")]
     assert_matches!(
@@ -628,7 +631,7 @@ async fn wrong_checksums() {
     );
 
     #[cfg(feature = "hash-sha256")]
-    assert_eq!(downloaded.sha256(), "badger".to_string());
+    assert_eq!(downloaded.sha256().as_deref(), Some("badger"));
 
     cfg_if::cfg_if! {
         if #[cfg(feature = "hash-md5")] {

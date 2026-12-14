@@ -3,6 +3,8 @@
 
 // Structures when querying deployment
 
+#[cfg(feature = "hash-sha256")]
+use std::convert::TryFrom;
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
@@ -70,8 +72,8 @@ struct Reply {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Deployment {
-    download: Type,
-    update: Type,
+    download: Option<Type>,
+    update: Option<Type>,
     #[serde(rename = "maintenanceWindow")]
     maintenance_window: Option<MaintenanceWindow>,
     pub(crate) chunks: Vec<ChunkInternal>,
@@ -106,7 +108,9 @@ pub(crate) struct ChunkInternal {
     part: String,
     name: String,
     version: String,
+    #[serde(default)]
     artifacts: Vec<ArtifactInternal>,
+    encrypted: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,18 +122,20 @@ struct Metadata {
 #[derive(Debug, Deserialize)]
 struct ArtifactInternal {
     filename: String,
+    #[serde(default)]
     hashes: Hashes,
-    size: u32,
-    #[serde(rename = "_links")]
+    // The spec uses int64 instead of uint64, negative sizes are handed to the user as is.
+    size: Option<i64>,
+    #[serde(rename = "_links", default)]
     links: Links,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 #[allow(dead_code)]
 struct Hashes {
-    sha1: String,
-    md5: String,
-    sha256: String,
+    sha1: Option<String>,
+    md5: Option<String>,
+    sha256: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Links {
@@ -198,11 +204,7 @@ impl<'de> Deserialize<'de> for Links {
                     md5sum: md5sum_http,
                 });
 
-                if http.is_none() && https.is_none() {
-                    Err(A::Error::missing_field("download or download-http"))
-                } else {
-                    Ok(Links { http, https })
-                }
+                Ok(Links { http, https })
             }
         }
 
@@ -219,9 +221,8 @@ struct Download {
     md5sum: Option<String>,
 }
 
-/// Download links a single artifact, at least one of http or https will be
-/// Some
-#[derive(Debug)]
+/// Download links of a single artifact, both are `None` if the server provided no usable link.
+#[derive(Debug, Default)]
 struct Links {
     http: Option<Download>,
     https: Option<Download>,
@@ -253,13 +254,13 @@ impl Update {
         &self.info.id
     }
 
-    /// Handling for the download part of the provisioning process.
-    pub fn download_type(&self) -> Type {
+    /// Handling for the download part of the provisioning process, if specified by the server.
+    pub fn download_type(&self) -> Option<Type> {
         self.info.deployment.download
     }
 
-    /// Handling for the update part of the provisioning process.
-    pub fn update_type(&self) -> Type {
+    /// Handling for the update part of the provisioning process, if specified by the server.
+    pub fn update_type(&self) -> Option<Type> {
         self.info.deployment.update
     }
 
@@ -368,6 +369,11 @@ impl<'a> Chunk<'a> {
         &self.chunk.version
     }
 
+    /// Whether the chunk is encrypted, if specified by the server.
+    pub fn encrypted(&self) -> Option<bool> {
+        self.chunk.encrypted
+    }
+
     /// An iterator on all the artifacts of the chunk.
     pub fn artifacts(&self) -> impl Iterator<Item = Artifact<'_>> {
         let client = self.client.clone();
@@ -418,37 +424,42 @@ impl<'a> Artifact<'a> {
         &self.artifact.filename
     }
 
-    /// The size of the file.
-    pub fn size(&self) -> u32 {
+    /// The size of the file, if specified by the server.
+    ///
+    /// The spec uses a signed 64 bit integer, a negative value is returned as is.
+    pub fn size(&self) -> Option<i64> {
         self.artifact.size
     }
 
-    /// Returns the expected md5sum of the downloaded file.
+    /// Returns the expected md5sum of the downloaded file, if provided by the server.
     #[cfg(feature = "hash-md5")]
-    pub fn md5(&self) -> String {
+    pub fn md5(&self) -> Option<String> {
         self.artifact.hashes.md5.clone()
     }
 
-    /// Returns the expected sha1sum of the downloaded file.
+    /// Returns the expected sha1sum of the downloaded file, if provided by the server.
     #[cfg(feature = "hash-sha1")]
-    pub fn sha1(&self) -> String {
+    pub fn sha1(&self) -> Option<String> {
         self.artifact.hashes.sha1.clone()
     }
 
-    /// Returns the expected sha256sum of the downloaded file.
+    /// Returns the expected sha256sum of the downloaded file, if provided by the server.
     #[cfg(feature = "hash-sha256")]
-    pub fn sha256(&self) -> String {
+    pub fn sha256(&self) -> Option<String> {
         self.artifact.hashes.sha256.clone()
     }
 
-    async fn download_response(&'a self) -> Result<Response, Error> {
-        let download = self
-            .artifact
+    fn download_link(&self) -> Result<&Download, Error> {
+        self.artifact
             .links
             .https
             .as_ref()
             .or(self.artifact.links.http.as_ref())
-            .expect("Missing content link in for artifact");
+            .ok_or(Error::MissingDownloadLink)
+    }
+
+    async fn download_response(&'a self) -> Result<Response, Error> {
+        let download = self.download_link()?;
 
         let resp = self.client.get(&download.content).send().await?;
 
@@ -457,13 +468,7 @@ impl<'a> Artifact<'a> {
     }
 
     async fn download_response_range(&'a self, offset: u64) -> Result<Response, Error> {
-        let download = self
-            .artifact
-            .links
-            .https
-            .as_ref()
-            .or(self.artifact.links.http.as_ref())
-            .expect("Missing content link in for artifact");
+        let download = self.download_link()?;
 
         let resp = self
             .client
@@ -490,9 +495,13 @@ impl<'a> Artifact<'a> {
             let mut file_name = dir.to_path_buf();
             file_name.push(self.filename());
             if tokio::fs::try_exists(&file_name).await? {
-                // lets check if the files size matches our expectation
+                // lets check if the files size matches our expectation (if the server told us)
                 let metadata = tokio::fs::metadata(&file_name).await?;
-                if file_size(&metadata) == self.artifact.size as u64 {
+                let size_matches = match self.artifact.size {
+                    Some(size) => u64::try_from(size).ok() == Some(file_size(&metadata)),
+                    None => true,
+                };
+                if size_matches {
                     // lets check if the file hash matches our expectation
                     let artifact = DownloadedArtifact::new(file_name, self.artifact.hashes.clone());
                     if artifact.check_sha256().await.is_ok() {
@@ -567,7 +576,7 @@ impl<'a> Artifact<'a> {
         &'a self,
     ) -> Result<impl Stream<Item = Result<Bytes, Error>>, Error> {
         let stream = self.download_stream().await?;
-        let hasher = DownloadHasher::new_md5(self.artifact.hashes.md5.clone());
+        let hasher = DownloadHasher::new_md5(self.artifact.hashes.md5.clone())?;
 
         let stream = DownloadStreamHash {
             stream: Box::new(stream),
@@ -586,7 +595,7 @@ impl<'a> Artifact<'a> {
         &'a self,
     ) -> Result<impl Stream<Item = Result<Bytes, Error>>, Error> {
         let stream = self.download_stream().await?;
-        let hasher = DownloadHasher::new_sha1(self.artifact.hashes.sha1.clone());
+        let hasher = DownloadHasher::new_sha1(self.artifact.hashes.sha1.clone())?;
 
         let stream = DownloadStreamHash {
             stream: Box::new(stream),
@@ -605,7 +614,7 @@ impl<'a> Artifact<'a> {
         &'a self,
     ) -> Result<impl Stream<Item = Result<Bytes, Error>>, Error> {
         let stream = self.download_stream().await?;
-        let hasher = DownloadHasher::new_sha256(self.artifact.hashes.sha256.clone());
+        let hasher = DownloadHasher::new_sha256(self.artifact.hashes.sha256.clone())?;
 
         let stream = DownloadStreamHash {
             stream: Box::new(stream),
@@ -684,34 +693,34 @@ cfg_if::cfg_if! {
 
         #[cfg(feature = "hash-md5")]
         impl DownloadHasher<md5::Md5> {
-            fn new_md5(expected: String) -> Self {
-                Self {
+            fn new_md5(expected: Option<String>) -> Result<Self, Error> {
+                Ok(Self {
                     hasher: md5::Md5::new(),
-                    expected,
+                    expected: expected.ok_or(Error::MissingChecksum(ChecksumType::Md5))?,
                     error: ChecksumType::Md5,
-                }
+                })
             }
         }
 
         #[cfg(feature = "hash-sha1")]
         impl DownloadHasher<sha1::Sha1> {
-            fn new_sha1(expected: String) -> Self {
-                Self {
+            fn new_sha1(expected: Option<String>) -> Result<Self, Error> {
+                Ok(Self {
                     hasher: sha1::Sha1::new(),
-                    expected,
+                    expected: expected.ok_or(Error::MissingChecksum(ChecksumType::Sha1))?,
                     error: ChecksumType::Sha1,
-                }
+                })
             }
         }
 
         #[cfg(feature = "hash-sha256")]
         impl DownloadHasher<sha2::Sha256> {
-            fn new_sha256(expected: String) -> Self {
-                Self {
+            fn new_sha256(expected: Option<String>) -> Result<Self, Error> {
+                Ok(Self {
                     hasher: sha2::Sha256::new(),
-                    expected,
+                    expected: expected.ok_or(Error::MissingChecksum(ChecksumType::Sha256))?,
                     error: ChecksumType::Sha256,
-                }
+                })
             }
         }
 
@@ -798,41 +807,47 @@ impl DownloadedArtifact {
     }
 
     /// Check if the md5sum of the downloaded file matches the one provided by the server.
+    ///
+    /// Returns [`Error::MissingChecksum`] if the server did not provide one.
     #[cfg(feature = "hash-md5")]
     pub async fn check_md5(&self) -> Result<(), Error> {
-        let hasher = DownloadHasher::new_md5(self.hashes.md5.clone());
+        let hasher = DownloadHasher::new_md5(self.hashes.md5.clone())?;
         self.hash(hasher).await
     }
 
-    /// Returns the expected md5sum of the downloaded file.
+    /// Returns the expected md5sum of the downloaded file, if provided by the server.
     #[cfg(feature = "hash-md5")]
-    pub fn md5(&self) -> String {
+    pub fn md5(&self) -> Option<String> {
         self.hashes.md5.clone()
     }
 
     /// Check if the sha1sum of the downloaded file matches the one provided by the server.
+    ///
+    /// Returns [`Error::MissingChecksum`] if the server did not provide one.
     #[cfg(feature = "hash-sha1")]
     pub async fn check_sha1(&self) -> Result<(), Error> {
-        let hasher = DownloadHasher::new_sha1(self.hashes.sha1.clone());
+        let hasher = DownloadHasher::new_sha1(self.hashes.sha1.clone())?;
         self.hash(hasher).await
     }
 
-    /// Returns the expected sha1sum of the downloaded file.
+    /// Returns the expected sha1sum of the downloaded file, if provided by the server.
     #[cfg(feature = "hash-sha1")]
-    pub fn sha1(&self) -> String {
+    pub fn sha1(&self) -> Option<String> {
         self.hashes.sha1.clone()
     }
 
     /// Check if the sha256sum of the downloaded file matches the one provided by the server.
+    ///
+    /// Returns [`Error::MissingChecksum`] if the server did not provide one.
     #[cfg(feature = "hash-sha256")]
     pub async fn check_sha256(&self) -> Result<(), Error> {
-        let hasher = DownloadHasher::new_sha256(self.hashes.sha256.clone());
+        let hasher = DownloadHasher::new_sha256(self.hashes.sha256.clone())?;
         self.hash(hasher).await
     }
 
-    /// Returns the expected sha256sum of the downloaded file.
+    /// Returns the expected sha256sum of the downloaded file, if provided by the server.
     #[cfg(feature = "hash-sha256")]
-    pub fn sha256(&self) -> String {
+    pub fn sha256(&self) -> Option<String> {
         self.hashes.sha256.clone()
     }
 }
@@ -851,8 +866,10 @@ mod tests {
     #[test]
     fn artifact_link_without_href() {
         // links without href are treated as missing
-        assert!(artifact(r#"{"download": {}}"#).is_err());
-        assert!(artifact(r#"{"download": {}, "download-http": {}}"#).is_err());
+        let a = artifact(r#"{"download": {}}"#).unwrap();
+        assert!(a.links.https.is_none() && a.links.http.is_none());
+        let a = artifact(r#"{"download": {}, "download-http": {}}"#).unwrap();
+        assert!(a.links.https.is_none() && a.links.http.is_none());
 
         let a = artifact(r#"{"download": {}, "download-http": {"href": "http://h/f"}}"#).unwrap();
         assert!(a.links.https.is_none());
@@ -862,5 +879,68 @@ mod tests {
         let a = artifact(r#"{"download": {"href": "https://h/f"}, "md5sum": {}}"#).unwrap();
         assert_eq!(a.links.https.as_ref().unwrap().content, "https://h/f");
         assert!(a.links.https.unwrap().md5sum.is_none());
+    }
+
+    #[test]
+    fn optional_fields_are_accepted() {
+        let deployment: Deployment = serde_json::from_str(r#"{"chunks": []}"#).unwrap();
+        assert!(deployment.download.is_none() && deployment.update.is_none());
+        assert!(deployment.maintenance_window.is_none());
+
+        let chunk: ChunkInternal =
+            serde_json::from_str(r#"{"part": "p", "name": "n", "version": "v"}"#).unwrap();
+        assert!(chunk.artifacts.is_empty() && chunk.metadata.is_empty());
+        assert_eq!(chunk.encrypted, None);
+        let chunk: ChunkInternal = serde_json::from_str(
+            r#"{"part": "p", "name": "n", "version": "v", "encrypted": true}"#,
+        )
+        .unwrap();
+        assert_eq!(chunk.encrypted, Some(true));
+
+        let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
+        assert_eq!(a.size, None);
+        assert!(a.hashes.sha1.is_none() && a.hashes.md5.is_none() && a.hashes.sha256.is_none());
+        assert!(a.links.http.is_none() && a.links.https.is_none());
+
+        let a: ArtifactInternal =
+            serde_json::from_str(r#"{"filename": "f", "hashes": {"md5": "b"}, "_links": {}}"#)
+                .unwrap();
+        assert_eq!(a.hashes.md5.as_deref(), Some("b"));
+        assert!(a.hashes.sha1.is_none() && a.hashes.sha256.is_none());
+    }
+
+    #[test]
+    fn artifact_size_is_signed_64_bit() {
+        for size in [0i64, 5_000_000_000, -1] {
+            let a: ArtifactInternal =
+                serde_json::from_str(&format!(r#"{{"filename": "f", "size": {}}}"#, size)).unwrap();
+            let artifact = Artifact::new(&a, Client::new());
+            assert_eq!(artifact.size(), Some(size));
+        }
+    }
+
+    #[tokio::test]
+    async fn download_without_link() {
+        let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
+        let artifact = Artifact::new(&a, Client::new());
+        assert!(matches!(
+            artifact.download_stream().await,
+            Err(Error::MissingDownloadLink)
+        ));
+    }
+
+    #[cfg(feature = "hash-md5")]
+    #[tokio::test]
+    async fn missing_md5() {
+        let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
+        let artifact = Artifact::new(&a, Client::new());
+        assert_eq!(artifact.md5(), None);
+
+        let downloaded = DownloadedArtifact::new(PathBuf::from("f"), Hashes::default());
+        assert_eq!(downloaded.md5(), None);
+        assert!(matches!(
+            downloaded.check_md5().await,
+            Err(Error::MissingChecksum(ChecksumType::Md5))
+        ));
     }
 }
