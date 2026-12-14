@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use bytes::Bytes;
 use futures::{prelude::*, TryStreamExt};
 use reqwest::header::RANGE;
-use reqwest::{Client, Response};
-use serde::de::{Deserializer, Error as _, IgnoredAny, MapAccess, Visitor};
+use reqwest::Response;
+use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
 use tokio::fs::OpenOptions;
@@ -21,7 +21,8 @@ use tokio::{
 };
 
 use crate::ddi::client::{check_status, Error};
-use crate::ddi::common::{send_feedback_internal, Execution, Finished, Link, Progress};
+use crate::ddi::common::{send_feedback_internal, Execution, Finished, LinkRepr, Progress};
+use crate::ddi::http::{decode, Http};
 
 /// Get the file size from metadata in a platform independent way
 fn file_size(metadata: &std::fs::Metadata) -> u64 {
@@ -42,12 +43,12 @@ fn file_size(metadata: &std::fs::Metadata) -> u64 {
 ///
 /// Call [`UpdatePreFetch::fetch()`] to retrieve the details from server.
 pub struct UpdatePreFetch {
-    client: Client,
+    client: Http,
     url: String,
 }
 
 impl UpdatePreFetch {
-    pub(crate) fn new(client: Client, url: String) -> Self {
+    pub(crate) fn new(client: Http, url: String) -> Self {
         Self { client, url }
     }
 
@@ -56,7 +57,7 @@ impl UpdatePreFetch {
         let reply = self.client.get(&self.url).send().await?;
         let reply = check_status(reply).await?;
 
-        let reply = reply.json::<Reply>().await?;
+        let reply = decode::<Reply>(reply).await?;
         Ok(Update::new(self.client, reply, self.url))
     }
 }
@@ -125,7 +126,8 @@ struct ArtifactInternal {
     hashes: Hashes,
     // The spec uses int64 instead of uint64, negative sizes are handed to the user as is.
     size: Option<i64>,
-    #[serde(rename = "_links", default)]
+    // `links` is how hawkBit names the links of CBOR replies, see `LinkRepr`
+    #[serde(rename = "_links", alias = "links", default)]
     links: Links,
 }
 
@@ -145,79 +147,20 @@ fn lowercase<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String
     Ok(Option::<String>::deserialize(deserializer)?.map(|s| s.to_lowercase()))
 }
 
-impl<'de> Deserialize<'de> for Links {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct V;
+impl From<LinkRepr> for Links {
+    fn from(links: LinkRepr) -> Self {
+        // links without href are unusable and treated as missing
+        let download = |name: &str, md5sum: &str| {
+            links.href(name).map(|content| Download {
+                content: content.to_string(),
+                md5sum: links.href(md5sum).map(String::from),
+            })
+        };
 
-        impl<'de> Visitor<'de> for V {
-            type Value = Links;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(f, "a map")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut download: Option<Link> = None;
-                let mut md5sum: Option<Link> = None;
-                let mut download_http: Option<Link> = None;
-                let mut md5sum_http: Option<Link> = None;
-
-                while let Some(key) = map.next_key()? {
-                    match key {
-                        "download" => {
-                            download = match download {
-                                Some(_) => return Err(A::Error::duplicate_field("download")),
-                                None => Some(map.next_value()?),
-                            };
-                        }
-                        "md5sum" => {
-                            md5sum = match md5sum {
-                                Some(_) => return Err(A::Error::duplicate_field("md5sum")),
-                                None => Some(map.next_value()?),
-                            };
-                        }
-                        "download-http" => {
-                            download_http = match download_http {
-                                Some(_) => return Err(A::Error::duplicate_field("download-http")),
-                                None => Some(map.next_value()?),
-                            };
-                        }
-                        "md5sum-http" => {
-                            md5sum_http = match md5sum_http {
-                                Some(_) => return Err(A::Error::duplicate_field("md5sum-http")),
-                                None => Some(map.next_value()?),
-                            };
-                        }
-                        _ => {
-                            map.next_value::<IgnoredAny>()?;
-                        }
-                    }
-                }
-
-                // links without href are unusable and treated as missing
-                let href = |link: Option<Link>| link.and_then(|l| l.href().map(String::from));
-                let md5sum = href(md5sum);
-                let md5sum_http = href(md5sum_http);
-
-                let https = href(download).map(|content| Download { content, md5sum });
-                let http = href(download_http).map(|content| Download {
-                    content,
-                    md5sum: md5sum_http,
-                });
-
-                Ok(Links { http, https })
-            }
+        Links {
+            https: download("download", "md5sum"),
+            http: download("download-http", "md5sum-http"),
         }
-
-        let visitor = V;
-
-        deserializer.deserialize_map(visitor)
     }
 }
 
@@ -229,7 +172,8 @@ struct Download {
 }
 
 /// Download links of a single artifact, both are `None` if the server provided no usable link.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(from = "LinkRepr")]
 struct Links {
     http: Option<Download>,
     https: Option<Download>,
@@ -260,13 +204,13 @@ impl ActionHistory {
 /// A pending update to deploy.
 #[derive(Debug)]
 pub struct Update {
-    client: Client,
+    client: Http,
     info: Reply,
     url: String,
 }
 
 impl Update {
-    fn new(client: Client, info: Reply, url: String) -> Self {
+    fn new(client: Http, info: Reply, url: String) -> Self {
         Self { client, info, url }
     }
 
@@ -372,11 +316,11 @@ impl Update {
 #[derive(Debug)]
 pub struct Chunk<'a> {
     chunk: &'a ChunkInternal,
-    client: Client,
+    client: Http,
 }
 
 impl<'a> Chunk<'a> {
-    pub(crate) fn new(chunk: &'a ChunkInternal, client: Client) -> Self {
+    pub(crate) fn new(chunk: &'a ChunkInternal, client: Http) -> Self {
         Self { chunk, client }
     }
 
@@ -437,11 +381,11 @@ impl<'a> Chunk<'a> {
 #[derive(Debug)]
 pub struct Artifact<'a> {
     artifact: &'a ArtifactInternal,
-    client: Client,
+    client: Http,
 }
 
 impl<'a> Artifact<'a> {
-    fn new(artifact: &'a ArtifactInternal, client: Client) -> Self {
+    fn new(artifact: &'a ArtifactInternal, client: Http) -> Self {
         Self { artifact, client }
     }
 
@@ -487,7 +431,7 @@ impl<'a> Artifact<'a> {
     async fn download_response(&'a self) -> Result<Response, Error> {
         let download = self.download_link()?;
 
-        let resp = self.client.get(&download.content).send().await?;
+        let resp = self.client.download(&download.content).send().await?;
 
         check_status(resp).await
     }
@@ -497,7 +441,7 @@ impl<'a> Artifact<'a> {
 
         let resp = self
             .client
-            .get(&download.content)
+            .download(&download.content)
             .header(RANGE, format!("bytes={offset}-"))
             .send()
             .await?;
@@ -915,6 +859,26 @@ mod tests {
     }
 
     #[test]
+    fn artifact_links_as_list() {
+        // hawkBit encodes the links of CBOR documents as a list
+        let a = artifact(
+            r#"[{"rel": "download", "href": "https://h/f"}, {"rel": "md5sum", "href": "https://h/f.MD5SUM"},
+                {"rel": "download-http"}]"#,
+        )
+        .unwrap();
+        let https = a.links.https.unwrap();
+        assert_eq!(https.content, "https://h/f");
+        assert_eq!(https.md5sum.as_deref(), Some("https://h/f.MD5SUM"));
+        assert!(a.links.http.is_none());
+
+        let a: ArtifactInternal = serde_json::from_str(
+            r#"{"filename": "f", "links": [{"rel": "download", "href": "https://h/f"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(a.links.https.unwrap().content, "https://h/f");
+    }
+
+    #[test]
     fn optional_fields_are_accepted() {
         let deployment: Deployment = serde_json::from_str(r#"{"chunks": []}"#).unwrap();
         assert!(deployment.download.is_none() && deployment.update.is_none());
@@ -975,7 +939,7 @@ mod tests {
         for size in [0i64, 5_000_000_000, -1] {
             let a: ArtifactInternal =
                 serde_json::from_str(&format!(r#"{{"filename": "f", "size": {}}}"#, size)).unwrap();
-            let artifact = Artifact::new(&a, Client::new());
+            let artifact = Artifact::new(&a, Http::default());
             assert_eq!(artifact.size(), Some(size));
         }
     }
@@ -983,7 +947,7 @@ mod tests {
     #[tokio::test]
     async fn download_without_link() {
         let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
-        let artifact = Artifact::new(&a, Client::new());
+        let artifact = Artifact::new(&a, Http::default());
         assert!(matches!(
             artifact.download_stream().await,
             Err(Error::MissingDownloadLink)
@@ -994,7 +958,7 @@ mod tests {
     #[tokio::test]
     async fn missing_md5() {
         let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
-        let artifact = Artifact::new(&a, Client::new());
+        let artifact = Artifact::new(&a, Http::default());
         assert_eq!(artifact.md5(), None);
 
         let downloaded = DownloadedArtifact::new(PathBuf::from("f"), Hashes::default());

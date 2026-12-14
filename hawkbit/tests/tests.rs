@@ -9,8 +9,8 @@ use std::{path::PathBuf, time::Duration};
 use bytes::Bytes;
 use futures::prelude::*;
 use hawkbit::ddi::{
-    Client, ConfirmationResponse, Error, Execution, Finished, MaintenanceWindow, Mode, Progress,
-    Type,
+    Client, ConfirmationResponse, ContentType, Error, Execution, Finished, MaintenanceWindow, Mode,
+    Progress, Type,
 };
 use httpmock::Method::GET;
 use httpmock::{Then, When};
@@ -36,6 +36,7 @@ fn add_target(server: &Server, name: &str) -> (Client, Target) {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .expect("DDI creation failed");
 
@@ -786,6 +787,7 @@ async fn client_authorization() {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
     let client2 = Client::new(
@@ -796,6 +798,7 @@ async fn client_authorization() {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
     let client3 = Client::new(
@@ -806,6 +809,7 @@ async fn client_authorization() {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
 
@@ -832,6 +836,7 @@ async fn client_authorization() {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
     let client2 = Client::new(
@@ -842,6 +847,7 @@ async fn client_authorization() {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
     let client3 = Client::new(
@@ -852,6 +858,7 @@ async fn client_authorization() {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
 
@@ -885,6 +892,7 @@ async fn certificate() {
         Some("tests/data/test.txt"),
         None,
         None,
+        ContentType::Json,
     )
     .unwrap();
 
@@ -901,6 +909,7 @@ fn raw_client(server: &httpmock::MockServer) -> Client {
         None,
         None,
         None,
+        ContentType::Json,
     )
     .expect("DDI creation failed")
 }

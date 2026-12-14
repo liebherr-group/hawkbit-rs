@@ -25,6 +25,7 @@ sha-1 = { version = "0.10", optional = true }
 sha2 = { version = "0.10", optional = true }
 futures = "0.3"
 bytes = "1.0"
+ciborium = { version = "0.2", optional = true }
 
 [dev-dependencies]
 hawkbit_mock = { path = "../hawkbit_mock/" }
@@ -37,6 +38,7 @@ assert_matches = "1.4"
 httpmock = "0.8.0"
 
 [features]
+cbor = ["ciborium"]
 hash-digest= ["digest"]
 hash-md5 = ["md-5", "hash-digest"]
 hash-sha1 = ["sha-1", "hash-digest"]

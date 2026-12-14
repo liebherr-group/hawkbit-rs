@@ -5,21 +5,21 @@
 
 use std::collections::HashMap;
 
-use reqwest::Client;
 use serde::Serialize;
 
 use crate::ddi::client::check_status;
+use crate::ddi::http::Http;
 use crate::ddi::Error;
 
 /// A request from the server asking to upload the device configuration.
 #[derive(Debug)]
 pub struct ConfigRequest {
-    client: Client,
+    client: Http,
     url: String,
 }
 
 impl ConfigRequest {
-    pub(crate) fn new(client: Client, url: String) -> Self {
+    pub(crate) fn new(client: Http, url: String) -> Self {
         Self { client, url }
     }
 
@@ -37,7 +37,7 @@ impl ConfigRequest {
         }
 
         let data = ConfigData { mode, data };
-        let reply = self.client.put(&self.url).json(&data).send().await?;
+        let reply = self.client.put(&self.url, &data)?.send().await?;
 
         check_status(reply).await?;
         Ok(())

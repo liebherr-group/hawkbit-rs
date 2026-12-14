@@ -1,21 +1,51 @@
 // Copyright 2020, Collabora Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use reqwest::Client;
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::ddi::client::{check_status, Error};
 use crate::ddi::feedback::Feedback;
+use crate::ddi::http::Http;
 
 #[derive(Debug, Deserialize)]
 pub struct Link {
     href: Option<String>,
+    // Only set when the links are a list
+    rel: Option<String>,
 }
 
 impl Link {
     pub(crate) fn href(&self) -> Option<&str> {
         self.href.as_deref()
+    }
+}
+
+/// The links of a DDI document.
+///
+/// The spec describes `_links` as an object mapping the relation names to links for every
+/// encoding. hawkBit follows it for JSON, but its CBOR replies have a `links` list of links
+/// carrying their relation in a `rel` field instead (checked with hawkBit 0.3.0 and 1.2.1).
+/// Both representations are accepted.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum LinkRepr {
+    Map(HashMap<String, Option<Link>>),
+    List(Vec<Link>),
+}
+
+impl LinkRepr {
+    /// The `href` of the link named `name`, links without `href` are ignored.
+    pub(crate) fn href(&self, name: &str) -> Option<&str> {
+        match self {
+            LinkRepr::Map(map) => map.get(name)?.as_ref()?.href(),
+            LinkRepr::List(list) => list
+                .iter()
+                .find(|link| link.rel.as_deref() == Some(name))?
+                .href(),
+        }
     }
 }
 
@@ -65,7 +95,7 @@ pub struct Progress {
 }
 
 pub(crate) async fn send_feedback_internal(
-    client: &Client,
+    client: &Http,
     url: &str,
     execution: Execution,
     finished: Finished,
@@ -85,7 +115,7 @@ pub(crate) async fn send_feedback_internal(
     let details = details.iter().map(|m| m.to_string()).collect();
     let feedback = Feedback::new(execution, finished, progress, code, details);
 
-    let reply = client.post(url.to_string()).json(&feedback).send().await?;
+    let reply = client.post(url.to_string(), &feedback)?.send().await?;
     check_status(reply).await?;
 
     Ok(())
