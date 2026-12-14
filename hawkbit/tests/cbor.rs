@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use hawkbit::ddi::{
-    Client, ClientAuthorization, ConfirmationResponse, ContentType, Error, Execution, Finished,
-    MaintenanceWindow, Mode, Progress, Type,
+    Client, ConfirmationResponse, ContentType, Error, Execution, Finished, MaintenanceWindow, Mode,
+    Progress, Type,
 };
 use hawkbit_mock::ddi::{
     ChunkProtocol, Deployment, DeploymentBuilder, Server, ServerBuilder, Target,
@@ -25,17 +25,11 @@ fn init() {
 fn add_target(server: &Server, name: &str) -> (Client, Target) {
     let target = server.add_target(name);
 
-    let client = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        &target.name,
-        target.client_auth.clone(),
-        None,
-        None,
-        None,
-        ContentType::Cbor,
-    )
-    .expect("DDI creation failed");
+    let client = Client::builder(&server.base_url(), &server.tenant, &target.name)
+        .authorization(target.client_auth.clone())
+        .content_type(ContentType::Cbor)
+        .build()
+        .expect("DDI creation failed");
 
     (client, target)
 }
@@ -69,17 +63,10 @@ fn cbor(value: &Value) -> Vec<u8> {
 }
 
 fn raw_client(server: &MockServer, content_type: ContentType) -> Client {
-    Client::new(
-        &server.base_url(),
-        "DEFAULT",
-        "Target1",
-        ClientAuthorization::None,
-        None,
-        None,
-        None,
-        content_type,
-    )
-    .expect("DDI creation failed")
+    Client::builder(&server.base_url(), "DEFAULT", "Target1")
+        .content_type(content_type)
+        .build()
+        .expect("DDI creation failed")
 }
 
 #[tokio::test]

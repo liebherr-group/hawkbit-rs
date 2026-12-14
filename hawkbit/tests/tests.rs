@@ -28,19 +28,72 @@ fn init() {
 fn add_target(server: &Server, name: &str) -> (Client, Target) {
     let target = server.add_target(name);
 
-    let client = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        &target.name,
-        target.client_auth.clone(),
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .expect("DDI creation failed");
+    let client = Client::builder(&server.base_url(), &server.tenant, &target.name)
+        .authorization(target.client_auth.clone())
+        .build()
+        .expect("DDI creation failed");
 
     (client, target)
+}
+
+#[tokio::test]
+async fn client_builder() {
+    init();
+
+    let server = httpmock::MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/DEFAULT/controller/v1/Target1")
+            .header("Authorization", "TargetToken secret")
+            .header("User-Agent", "hawkbit-test");
+        then.status(200)
+            .json_body(json!({"config": {"polling": {"sleep": "00:01:00"}}}));
+    });
+
+    // settings of a pre-configured reqwest builder are kept
+    let client = Client::builder(&server.base_url(), "DEFAULT", "Target1")
+        .authorization(hawkbit::ddi::ClientAuthorization::TargetToken(
+            "secret".to_string(),
+        ))
+        .reqwest_builder(reqwest::Client::builder().user_agent("hawkbit-test"))
+        .timeout(Duration::from_secs(5))
+        .content_type(ContentType::Json)
+        .build()
+        .expect("DDI creation failed");
+    client.poll().await.expect("poll failed");
+    assert_eq!(mock.calls(), 1);
+
+    // by default, no authorization is sent
+    let mock = server.mock(|when, then| {
+        when.method(GET)
+            .path("/DEFAULT/controller/v1/Target2")
+            .header_missing("Authorization");
+        then.status(200).json_body(json!({}));
+    });
+    Client::builder(&server.base_url(), "DEFAULT", "Target2")
+        .build()
+        .expect("DDI creation failed")
+        .poll()
+        .await
+        .expect("poll failed");
+    assert_eq!(mock.calls(), 1);
+
+    assert!(matches!(
+        Client::builder("not a url", "DEFAULT", "Target1").build(),
+        Err(Error::ParseUrlError(_))
+    ));
+    assert!(matches!(
+        Client::builder(&server.base_url(), "DEFAULT", "Target1")
+            .server_cert("does/not/exist.pem")
+            .build(),
+        Err(Error::Io(_))
+    ));
+    assert!(matches!(
+        Client::builder(&server.base_url(), "DEFAULT", "Target1")
+            .client_cert("does/not/exist.pem")
+            .build(),
+        Err(Error::Io(_))
+    ));
 }
 
 #[tokio::test]
@@ -779,39 +832,22 @@ async fn client_authorization() {
         .build();
     let _ = add_target(&server, "Target2");
     // create the client manually to control the authorization method
-    let client1 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target2",
-        hawkbit::ddi::ClientAuthorization::TargetToken("KeyTarget2".to_string()),
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
-    let client2 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target2",
-        hawkbit::ddi::ClientAuthorization::TargetToken("WrongToken".to_string()),
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
-    let client3 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target2",
-        hawkbit::ddi::ClientAuthorization::None,
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
+    let client1 = Client::builder(&server.base_url(), &server.tenant, "Target2")
+        .authorization(hawkbit::ddi::ClientAuthorization::TargetToken(
+            "KeyTarget2".to_string(),
+        ))
+        .build()
+        .unwrap();
+    let client2 = Client::builder(&server.base_url(), &server.tenant, "Target2")
+        .authorization(hawkbit::ddi::ClientAuthorization::TargetToken(
+            "WrongToken".to_string(),
+        ))
+        .build()
+        .unwrap();
+    let client3 = Client::builder(&server.base_url(), &server.tenant, "Target2")
+        .authorization(hawkbit::ddi::ClientAuthorization::None)
+        .build()
+        .unwrap();
 
     client1.poll().await.expect("poll failed");
     client2
@@ -828,39 +864,24 @@ async fn client_authorization() {
         .build();
     let _ = add_target(&server, "Target3");
     // create the client manually to control the authorization method
-    let client1 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target3",
-        hawkbit::ddi::ClientAuthorization::GatewayToken("KeyDEFAULT".to_string()),
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
-    let client2 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target3",
-        hawkbit::ddi::ClientAuthorization::GatewayToken("WrongToken".to_string()),
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
-    let client3 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target3",
-        hawkbit::ddi::ClientAuthorization::TargetToken("KeyTarget3".to_string()),
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
+    let client1 = Client::builder(&server.base_url(), &server.tenant, "Target3")
+        .authorization(hawkbit::ddi::ClientAuthorization::GatewayToken(
+            "KeyDEFAULT".to_string(),
+        ))
+        .build()
+        .unwrap();
+    let client2 = Client::builder(&server.base_url(), &server.tenant, "Target3")
+        .authorization(hawkbit::ddi::ClientAuthorization::GatewayToken(
+            "WrongToken".to_string(),
+        ))
+        .build()
+        .unwrap();
+    let client3 = Client::builder(&server.base_url(), &server.tenant, "Target3")
+        .authorization(hawkbit::ddi::ClientAuthorization::TargetToken(
+            "KeyTarget3".to_string(),
+        ))
+        .build()
+        .unwrap();
 
     client1.poll().await.expect("poll failed");
     client2
@@ -884,34 +905,22 @@ async fn certificate() {
         .target_authorization(hawkbit_mock::ddi::TargetAuthorization::None)
         .build();
     let (_client, _target) = add_target(&server, "Target1");
-    let client1 = Client::new(
-        &server.base_url(),
-        &server.tenant,
-        "Target1",
-        hawkbit::ddi::ClientAuthorization::TargetToken("KeyTarget1".to_string()),
-        Some("tests/data/test.txt"),
-        None,
-        None,
-        ContentType::Json,
-    )
-    .unwrap();
+    let client1 = Client::builder(&server.base_url(), &server.tenant, "Target1")
+        .authorization(hawkbit::ddi::ClientAuthorization::TargetToken(
+            "KeyTarget1".to_string(),
+        ))
+        .server_cert("tests/data/test.txt")
+        .build()
+        .unwrap();
 
     // this returns an error, as the mock server does not use https
     client1.poll().await.unwrap_err();
 }
 
 fn raw_client(server: &httpmock::MockServer) -> Client {
-    Client::new(
-        &server.base_url(),
-        "DEFAULT",
-        "Target1",
-        hawkbit::ddi::ClientAuthorization::None,
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )
-    .expect("DDI creation failed")
+    Client::builder(&server.base_url(), "DEFAULT", "Target1")
+        .build()
+        .expect("DDI creation failed")
 }
 
 fn server_error(err: Error) -> hawkbit::ddi::ServerError {

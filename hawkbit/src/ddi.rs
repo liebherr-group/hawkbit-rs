@@ -11,8 +11,6 @@
 //!
 //! See `examples/polling.rs` demonstrating how to use it.
 
-// FIXME: set link to hawbit/examples/polling.rs once we have the final public repo
-
 mod cancel_action;
 mod client;
 mod common;
@@ -24,7 +22,7 @@ mod http;
 mod poll;
 
 pub use cancel_action::{CancelAction, CancelInfo};
-pub use client::{Client, ClientAuthorization, Error, ExceptionInfo, ServerError};
+pub use client::{Client, ClientAuthorization, ClientBuilder, Error, ExceptionInfo, ServerError};
 pub use common::{Execution, Finished, Progress};
 pub use config_data::{ConfigRequest, Mode};
 pub use confirmation_base::{ConfirmationInfo, ConfirmationRequest, ConfirmationResponse};
