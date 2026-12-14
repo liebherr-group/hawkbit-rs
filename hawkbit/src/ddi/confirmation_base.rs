@@ -8,23 +8,17 @@ use crate::ddi::client::Error;
 use crate::ddi::deployment_base::{ActionHistory, Chunk, Deployment, MaintenanceWindow, Type};
 
 #[derive(Debug)]
-#[allow(dead_code)]
 /// A pending confirmation whose details have not been retrieved yet.
 ///
-/// Call [`ConfirmationRequest::fetch()`] to retrieve the details from server.
+/// Call [`ConfirmationRequest::update_info()`] to retrieve the details from server.
 pub struct ConfirmationRequest {
     client: Client,
     url: String,
-    details: Vec<String>,
 }
 
 impl ConfirmationRequest {
     pub(crate) fn new(client: Client, url: String) -> Self {
-        Self {
-            client,
-            url,
-            details: vec![],
-        }
+        Self { client, url }
     }
 
     /// Confirm the confirmation request. The server should then proceed with the update and make a deploymentBase available.

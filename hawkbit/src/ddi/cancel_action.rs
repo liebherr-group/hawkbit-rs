@@ -15,8 +15,9 @@ use crate::ddi::common::{send_feedback_internal, Execution, Finished};
 /// such as the ID of the action to cancel.
 ///
 /// Cancel actions need to be closed by sending feedback to the server using
-/// [`CancelAction::send_feedback`] with either
-/// [`Finished::Success`] or [`Finished::Failure`].
+/// [`CancelAction::send_cancel_success`] or [`CancelAction::send_cancel_failure`], or be
+/// rejected using [`CancelAction::send_cancel_rejected`] if they cannot be cancelled anymore.
+/// Use [`CancelAction::send_feedback`] to send a custom result.
 #[derive(Debug)]
 pub struct CancelAction {
     client: Client,
@@ -36,11 +37,55 @@ impl CancelAction {
         Ok(reply.json::<CancelInfo>().await?)
     }
 
-    /// Send feedback to server about this cancel action.
+    /// Report that the action was cancelled successfully, closing the cancel action.
     ///
     /// # Arguments
+    /// * `code`: optional individual status code.
+    /// * `details`: list of details message information.
+    pub async fn send_cancel_success(
+        &self,
+        code: Option<i32>,
+        details: Vec<&str>,
+    ) -> Result<(), Error> {
+        self.send_feedback(Execution::Closed, Finished::Success, code, details)
+            .await
+    }
+
+    /// Report that cancelling the action failed, closing the cancel action.
+    ///
+    /// # Arguments
+    /// * `code`: optional individual status code.
+    /// * `details`: list of details message information.
+    pub async fn send_cancel_failure(
+        &self,
+        code: Option<i32>,
+        details: Vec<&str>,
+    ) -> Result<(), Error> {
+        self.send_feedback(Execution::Closed, Finished::Failure, code, details)
+            .await
+    }
+
+    /// Reject the cancellation, e.g. because the action cannot be cancelled anymore.
+    ///
+    /// # Arguments
+    /// * `code`: optional individual status code.
+    /// * `details`: list of details message information.
+    pub async fn send_cancel_rejected(
+        &self,
+        code: Option<i32>,
+        details: Vec<&str>,
+    ) -> Result<(), Error> {
+        self.send_feedback(Execution::Rejected, Finished::None, code, details)
+            .await
+    }
+
+    /// Send feedback to server about this cancel action.
+    ///
+    /// Use this to send a custom result, otherwise prefer [`CancelAction::send_cancel_success`],
+    /// [`CancelAction::send_cancel_failure`] and [`CancelAction::send_cancel_rejected`].
+    /// # Arguments
     /// * `execution`: status of the action execution.
-    /// * `finished`: defined status of the result. The action will be kept open on the server until the controller on the device reports either [`Finished::Success`] or [`Finished::Failure`].
+    /// * `finished`: defined status of the result. The action will be kept open on the server until the controller on the device reports either [`Finished::Success`] or [`Finished::Failure`], or rejects the cancellation with [`Execution::Rejected`].
     /// * `code`: optional individual status code.
     /// * `details`: list of details message information.
     pub async fn send_feedback(
