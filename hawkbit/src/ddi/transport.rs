@@ -1,7 +1,8 @@
 // Copyright 2026, Liebherr Digital Development Center GmbH.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// HTTP transport shared by all DDI requests, handles the JSON and CBOR encodings
+// Transport shared by all DDI requests: the HTTP connection, the JSON and CBOR encodings
+// and the WebSocket state
 
 use reqwest::header::HeaderMap;
 #[cfg(feature = "cbor")]
@@ -11,6 +12,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::ddi::client::Error;
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::{SharedStore, WsState};
 
 /// Encoding of the DDI requests sent by the client and of the replies it asks for.
 ///
@@ -30,25 +33,48 @@ pub enum ContentType {
 /// for DDI requests/responses. If the content type is CBOR (feature cbor), it
 /// sets the appropriate headers and handles the CBOR encoding / decoding of the
 /// request body.
+///
+/// With the `websocket` feature it also holds the WebSocket state, shared by all clones.
 #[derive(Debug, Clone)]
-pub(crate) struct Http {
+pub(crate) struct Transport {
     client: reqwest::Client,
     content_type: ContentType,
+    #[cfg(feature = "websocket")]
+    ws: std::sync::Arc<WsState>,
 }
 
 #[cfg(test)]
-impl Default for Http {
+impl Default for Transport {
     fn default() -> Self {
         Self::new(reqwest::Client::new(), ContentType::default())
     }
 }
 
-impl Http {
+impl Transport {
     pub(crate) fn new(client: reqwest::Client, content_type: ContentType) -> Self {
         Self {
             client,
             content_type,
+            #[cfg(feature = "websocket")]
+            ws: std::sync::Arc::new(WsState::new(HeaderMap::new())),
         }
+    }
+
+    /// Set the default headers of the HTTP client, used to open the WebSocket stream.
+    #[cfg(feature = "websocket")]
+    pub(crate) fn with_ws_headers(mut self, headers: HeaderMap) -> Self {
+        self.ws = std::sync::Arc::new(WsState::new(headers));
+        self
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn ws(&self) -> &WsState {
+        &self.ws
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn store(&self) -> &SharedStore {
+        &self.ws.store
     }
 
     /// A GET request for a DDI document.

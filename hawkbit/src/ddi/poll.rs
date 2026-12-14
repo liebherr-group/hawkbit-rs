@@ -13,7 +13,7 @@ use crate::ddi::common::LinkRepr;
 use crate::ddi::config_data::ConfigRequest;
 use crate::ddi::confirmation_base::ConfirmationRequest;
 use crate::ddi::deployment_base::UpdatePreFetch;
-use crate::ddi::http::Http;
+use crate::ddi::transport::Transport;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ReplyInternal {
@@ -35,11 +35,11 @@ pub struct Polling {
 #[derive(Debug)]
 pub struct Reply {
     reply: ReplyInternal,
-    client: Http,
+    client: Transport,
 }
 
 impl Reply {
-    pub(crate) fn new(reply: ReplyInternal, client: Http) -> Self {
+    pub(crate) fn new(reply: ReplyInternal, client: Transport) -> Self {
         Self { reply, client }
     }
 
@@ -71,6 +71,12 @@ impl Reply {
     pub fn confirmation_base(&self) -> Option<ConfirmationRequest> {
         self.link("confirmationBase")
             .map(|l| ConfirmationRequest::new(self.client.clone(), l))
+    }
+
+    /// URL of the WebSocket stream advertised by the server, if any.
+    #[cfg(feature = "websocket")]
+    pub(crate) fn stream_url(&self) -> Option<String> {
+        self.link("stream")
     }
 
     /// Returns pending cancel action, if any.
@@ -176,7 +182,7 @@ mod tests {
             "cancelAction": {"href": "http://h/cancelAction/1"}
         }}"#;
         let internal: ReplyInternal = serde_json::from_str(body).unwrap();
-        let reply = Reply::new(internal, Http::default());
+        let reply = Reply::new(internal, Transport::default());
         assert!(reply.config_data_request().is_none());
         assert!(reply.update().is_none());
         assert!(reply.confirmation_base().is_none());
@@ -194,7 +200,7 @@ mod tests {
             {"rel": "cancelAction", "href": "http://h/cancelAction/1"}
         ]}"#;
         let internal: ReplyInternal = serde_json::from_str(body).unwrap();
-        let reply = Reply::new(internal, Http::default());
+        let reply = Reply::new(internal, Transport::default());
         assert!(reply.config_data_request().is_some());
         assert!(reply.cancel_action().is_some());
         // no href
@@ -212,7 +218,7 @@ mod tests {
             r#"{"_links": {"deploymentBase": {}}}"#,
         ] {
             let internal: ReplyInternal = serde_json::from_str(body).unwrap();
-            let reply = Reply::new(internal, Http::default());
+            let reply = Reply::new(internal, Transport::default());
             assert_eq!(reply.polling_sleep().unwrap(), None);
             assert!(reply.config_data_request().is_none());
             assert!(reply.update().is_none());

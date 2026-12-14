@@ -55,4 +55,13 @@ impl Feedback {
             timestamp: timestamp_millis(),
         }
     }
+
+    /// Whether the feedback ends an action.
+    #[cfg(feature = "websocket")]
+    pub(crate) fn is_terminal(&self) -> bool {
+        matches!(
+            self.status.execution,
+            Execution::Closed | Execution::Canceled | Execution::Rejected
+        )
+    }
 }

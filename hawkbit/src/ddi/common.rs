@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::ddi::client::{check_status, Error};
-use crate::ddi::feedback::Feedback;
-use crate::ddi::http::Http;
+use crate::ddi::transport::Transport;
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::{MessageType, ServerMessage};
 
 #[derive(Debug, Deserialize)]
 pub struct Link {
@@ -94,29 +95,48 @@ pub struct Progress {
     pub of: Option<i32>,
 }
 
-pub(crate) async fn send_feedback_internal(
-    client: &Http,
-    url: &str,
-    execution: Execution,
-    finished: Finished,
-    progress: Option<Progress>,
-    code: Option<i32>,
-    details: Vec<&str>,
+/// Where a feedback is sent to.
+pub(crate) enum Address<'a> {
+    /// The URL of the action, the feedback is posted to its `feedback` resource.
+    Url(&'a str),
+    /// Over the stream, as the answer to a message of the server.
+    #[cfg(feature = "websocket")]
+    Reply(&'a ServerMessage),
+    /// Over the stream, for the action with this id.
+    #[cfg(feature = "websocket")]
+    Action { kind: MessageType, id: &'a str },
+}
+
+pub(crate) async fn send_feedback<T: Serialize>(
+    client: &Transport,
+    address: Address<'_>,
+    body: &T,
 ) -> Result<(), Error> {
-    let mut url: Url = url.parse()?;
-    {
-        let mut paths = url
-            .path_segments_mut()
-            .map_err(|_| url::ParseError::SetHostOnCannotBeABaseUrl)?;
-        paths.push("feedback");
+    match address {
+        Address::Url(url) => {
+            let mut url: Url = url.parse()?;
+            {
+                let mut paths = url
+                    .path_segments_mut()
+                    .map_err(|_| url::ParseError::SetHostOnCannotBeABaseUrl)?;
+                paths.push("feedback");
+            }
+            url.set_query(None);
+
+            let reply = client.post(url.to_string(), body)?.send().await?;
+            check_status(reply).await?;
+            Ok(())
+        }
+        #[cfg(feature = "websocket")]
+        Address::Reply(message) => {
+            let (kind, id) = message.feedback_address()?;
+            client.store().send(kind, Some(id), Some(message), body)?;
+            Ok(())
+        }
+        #[cfg(feature = "websocket")]
+        Address::Action { kind, id } => {
+            client.store().send(kind, Some(id), None, body)?;
+            Ok(())
+        }
     }
-    url.set_query(None);
-
-    let details = details.iter().map(|m| m.to_string()).collect();
-    let feedback = Feedback::new(execution, finished, progress, code, details);
-
-    let reply = client.post(url.to_string(), &feedback)?.send().await?;
-    check_status(reply).await?;
-
-    Ok(())
 }

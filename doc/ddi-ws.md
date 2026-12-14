@@ -266,7 +266,7 @@ Internal errors are not reported with `error`. The server closes the connection 
 ```text
 (WS) S -> D  {"type":"cancelAction","seq":5,"body":{"id":"43","cancelAction":{"stopId":"42"}}}
 (WS) D -> S  {"type":"cancelFeedback","seq":7,"ref":5,"action":"43","body":{
-               "status":{"execution":"canceled","result":{"finished":"success"}},"timestamp":1789000400000}}
+               "status":{"execution":"closed","result":{"finished":"success"}},"timestamp":1789000400000}}
 ```
 
 If the action cannot be canceled, the device answers with `execution: rejected`. A late `cancelFeedback` for an action that is no longer active is answered with `{"type":"error","ref":7,"body":{"code":410,"message":"action not active"}}`.

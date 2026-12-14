@@ -1,25 +1,49 @@
 // Copyright 2025, Liebherr Digital Development Center GmbH.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::ddi::client::{check_status, Error};
+use crate::ddi::common::{send_feedback, Address};
 use crate::ddi::deployment_base::{ActionHistory, Chunk, Deployment, MaintenanceWindow, Type};
-use crate::ddi::http::{decode, Http};
+use crate::ddi::transport::{decode, Transport};
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::ServerMessage;
 
 #[derive(Debug)]
 /// A pending confirmation whose details have not been retrieved yet.
 ///
 /// Call [`ConfirmationRequest::update_info()`] to retrieve the details from server.
 pub struct ConfirmationRequest {
-    client: Http,
-    url: String,
+    client: Transport,
+    inner: Inner,
+}
+
+#[derive(Debug)]
+enum Inner {
+    Rest {
+        url: String,
+    },
+    #[cfg(feature = "websocket")]
+    Ws {
+        message: ServerMessage,
+    },
 }
 
 impl ConfirmationRequest {
-    pub(crate) fn new(client: Http, url: String) -> Self {
-        Self { client, url }
+    pub(crate) fn new(client: Transport, url: String) -> Self {
+        Self {
+            client,
+            inner: Inner::Rest { url },
+        }
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn from_message(client: Transport, message: ServerMessage) -> Self {
+        Self {
+            client,
+            inner: Inner::Ws { message },
+        }
     }
 
     /// Confirm the confirmation request. The server should then proceed with the update and make a deploymentBase available.
@@ -51,31 +75,28 @@ impl ConfirmationRequest {
         let details = details.iter().map(|m| m.to_string()).collect();
         let confirmation = Confirmation::new(response, code, details);
 
-        // get feedback url
-        let mut url: Url = self.url.parse()?;
-        {
-            let mut paths = url
-                .path_segments_mut()
-                .map_err(|_| url::ParseError::SetHostOnCannotBeABaseUrl)?;
-            paths.push("feedback");
-        }
-        url.set_query(None);
+        let address = match &self.inner {
+            Inner::Rest { url } => Address::Url(url),
+            #[cfg(feature = "websocket")]
+            Inner::Ws { message } => Address::Reply(message),
+        };
 
-        let reply = self
-            .client
-            .post(url.to_string(), &confirmation)?
-            .send()
-            .await?;
-        check_status(reply).await?;
-        Ok(())
+        send_feedback(&self.client, address, &confirmation).await
     }
 
     /// Fetch the details of the update to be confirmed
     pub async fn update_info(&self) -> Result<ConfirmationInfo, Error> {
-        let reply = self.client.get(&self.url).send().await?;
-        let reply = check_status(reply).await?;
+        let reply = match &self.inner {
+            Inner::Rest { url } => {
+                let reply = self.client.get(url).send().await?;
+                let reply = check_status(reply).await?;
 
-        let reply: Reply = decode(reply).await?;
+                decode(reply).await?
+            }
+            #[cfg(feature = "websocket")]
+            Inner::Ws { message } => message.parse()?,
+        };
+
         Ok(ConfirmationInfo {
             reply,
             client: self.client.clone(),
@@ -111,7 +132,7 @@ impl ConfirmationRequest {
 /// The downloaded details of a confirmation request.
 #[derive(Debug)]
 pub struct ConfirmationInfo {
-    client: Http,
+    client: Transport,
     reply: Reply,
 }
 
@@ -220,7 +241,7 @@ mod tests {
 
     fn info(body: &str) -> ConfirmationInfo {
         ConfirmationInfo {
-            client: Http::default(),
+            client: Transport::default(),
             reply: serde_json::from_str(body).unwrap(),
         }
     }

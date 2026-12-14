@@ -21,8 +21,11 @@ use tokio::{
 };
 
 use crate::ddi::client::{check_status, Error};
-use crate::ddi::common::{send_feedback_internal, Execution, Finished, LinkRepr, Progress};
-use crate::ddi::http::{decode, Http};
+use crate::ddi::common::{send_feedback, Address, Execution, Finished, LinkRepr, Progress};
+use crate::ddi::feedback::Feedback;
+use crate::ddi::transport::{decode, Transport};
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::{MessageType, ServerMessage};
 
 /// Get the file size from metadata in a platform independent way
 fn file_size(metadata: &std::fs::Metadata) -> u64 {
@@ -43,22 +46,58 @@ fn file_size(metadata: &std::fs::Metadata) -> u64 {
 ///
 /// Call [`UpdatePreFetch::fetch()`] to retrieve the details from server.
 pub struct UpdatePreFetch {
-    client: Http,
-    url: String,
+    client: Transport,
+    inner: PreFetchInner,
+}
+
+#[derive(Debug)]
+enum PreFetchInner {
+    Rest {
+        url: String,
+    },
+    #[cfg(feature = "websocket")]
+    Ws {
+        message: ServerMessage,
+    },
 }
 
 impl UpdatePreFetch {
-    pub(crate) fn new(client: Http, url: String) -> Self {
-        Self { client, url }
+    pub(crate) fn new(client: Transport, url: String) -> Self {
+        Self {
+            client,
+            inner: PreFetchInner::Rest { url },
+        }
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn from_message(client: Transport, message: ServerMessage) -> Self {
+        Self {
+            client,
+            inner: PreFetchInner::Ws { message },
+        }
     }
 
     /// Retrieve details about the update.
     pub async fn fetch(self) -> Result<Update, Error> {
-        let reply = self.client.get(&self.url).send().await?;
-        let reply = check_status(reply).await?;
+        match self.inner {
+            PreFetchInner::Rest { url } => {
+                let reply = self.client.get(&url).send().await?;
+                let reply = check_status(reply).await?;
 
-        let reply = decode::<Reply>(reply).await?;
-        Ok(Update::new(self.client, reply, self.url))
+                let reply = decode::<Reply>(reply).await?;
+                Ok(Update::new(self.client, reply, url))
+            }
+            #[cfg(feature = "websocket")]
+            PreFetchInner::Ws { message } => {
+                // the server already pushed the details
+                let reply = message.parse::<Reply>()?;
+                Ok(Update {
+                    client: self.client,
+                    info: reply,
+                    inner: UpdateInner::Ws,
+                })
+            }
+        }
     }
 }
 
@@ -204,14 +243,27 @@ impl ActionHistory {
 /// A pending update to deploy.
 #[derive(Debug)]
 pub struct Update {
-    client: Http,
+    client: Transport,
     info: Reply,
-    url: String,
+    inner: UpdateInner,
+}
+
+#[derive(Debug)]
+enum UpdateInner {
+    Rest {
+        url: String,
+    },
+    #[cfg(feature = "websocket")]
+    Ws,
 }
 
 impl Update {
-    fn new(client: Http, info: Reply, url: String) -> Self {
-        Self { client, info, url }
+    fn new(client: Transport, info: Reply, url: String) -> Self {
+        Self {
+            client,
+            info,
+            inner: UpdateInner::Rest { url },
+        }
     }
 
     /// The action id of the current update.
@@ -277,16 +329,8 @@ impl Update {
         code: Option<i32>,
         details: Vec<&str>,
     ) -> Result<(), Error> {
-        send_feedback_internal(
-            &self.client,
-            &self.url,
-            execution,
-            finished,
-            Some(progress),
-            code,
-            details,
-        )
-        .await
+        self.send(execution, finished, Some(progress), code, details)
+            .await
     }
 
     /// Send feedback to server about this update.
@@ -299,16 +343,38 @@ impl Update {
         code: Option<i32>,
         details: Vec<&str>,
     ) -> Result<(), Error> {
-        send_feedback_internal(
-            &self.client,
-            &self.url,
-            execution,
-            finished,
-            None,
-            code,
-            details,
-        )
-        .await
+        self.send(execution, finished, None, code, details).await
+    }
+
+    async fn send(
+        &self,
+        execution: Execution,
+        finished: Finished,
+        progress: Option<Progress>,
+        code: Option<i32>,
+        details: Vec<&str>,
+    ) -> Result<(), Error> {
+        let details = details.iter().map(|m| m.to_string()).collect();
+        let feedback = Feedback::new(execution, finished, progress, code, details);
+
+        match &self.inner {
+            UpdateInner::Rest { url } => {
+                send_feedback(&self.client, Address::Url(url), &feedback).await
+            }
+            #[cfg(feature = "websocket")]
+            UpdateInner::Ws => {
+                let address = Address::Action {
+                    kind: MessageType::Feedback,
+                    id: &self.info.id,
+                };
+                send_feedback(&self.client, address, &feedback).await?;
+                if feedback.is_terminal() {
+                    // the server should acknowledge the end of an action right away
+                    self.client.store().ping();
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -316,11 +382,11 @@ impl Update {
 #[derive(Debug)]
 pub struct Chunk<'a> {
     chunk: &'a ChunkInternal,
-    client: Http,
+    client: Transport,
 }
 
 impl<'a> Chunk<'a> {
-    pub(crate) fn new(chunk: &'a ChunkInternal, client: Http) -> Self {
+    pub(crate) fn new(chunk: &'a ChunkInternal, client: Transport) -> Self {
         Self { chunk, client }
     }
 
@@ -381,11 +447,11 @@ impl<'a> Chunk<'a> {
 #[derive(Debug)]
 pub struct Artifact<'a> {
     artifact: &'a ArtifactInternal,
-    client: Http,
+    client: Transport,
 }
 
 impl<'a> Artifact<'a> {
-    fn new(artifact: &'a ArtifactInternal, client: Http) -> Self {
+    fn new(artifact: &'a ArtifactInternal, client: Transport) -> Self {
         Self { artifact, client }
     }
 
@@ -939,7 +1005,7 @@ mod tests {
         for size in [0i64, 5_000_000_000, -1] {
             let a: ArtifactInternal =
                 serde_json::from_str(&format!(r#"{{"filename": "f", "size": {}}}"#, size)).unwrap();
-            let artifact = Artifact::new(&a, Http::default());
+            let artifact = Artifact::new(&a, Transport::default());
             assert_eq!(artifact.size(), Some(size));
         }
     }
@@ -947,7 +1013,7 @@ mod tests {
     #[tokio::test]
     async fn download_without_link() {
         let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
-        let artifact = Artifact::new(&a, Http::default());
+        let artifact = Artifact::new(&a, Transport::default());
         assert!(matches!(
             artifact.download_stream().await,
             Err(Error::MissingDownloadLink)
@@ -958,7 +1024,7 @@ mod tests {
     #[tokio::test]
     async fn missing_md5() {
         let a: ArtifactInternal = serde_json::from_str(r#"{"filename": "f"}"#).unwrap();
-        let artifact = Artifact::new(&a, Http::default());
+        let artifact = Artifact::new(&a, Transport::default());
         assert_eq!(artifact.md5(), None);
 
         let downloaded = DownloadedArtifact::new(PathBuf::from("f"), Hashes::default());

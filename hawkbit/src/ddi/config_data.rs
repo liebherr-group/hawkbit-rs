@@ -8,19 +8,43 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::ddi::client::check_status;
-use crate::ddi::http::Http;
+use crate::ddi::transport::Transport;
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::{MessageType, ServerMessage};
 use crate::ddi::Error;
 
 /// A request from the server asking to upload the device configuration.
 #[derive(Debug)]
 pub struct ConfigRequest {
-    client: Http,
-    url: String,
+    client: Transport,
+    inner: Inner,
+}
+
+#[derive(Debug)]
+enum Inner {
+    Rest {
+        url: String,
+    },
+    #[cfg(feature = "websocket")]
+    Ws {
+        message: ServerMessage,
+    },
 }
 
 impl ConfigRequest {
-    pub(crate) fn new(client: Http, url: String) -> Self {
-        Self { client, url }
+    pub(crate) fn new(client: Transport, url: String) -> Self {
+        Self {
+            client,
+            inner: Inner::Rest { url },
+        }
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn from_message(client: Transport, message: ServerMessage) -> Self {
+        Self {
+            client,
+            inner: Inner::Ws { message },
+        }
     }
 
     /// Send the requested device configuration to the server.
@@ -37,10 +61,22 @@ impl ConfigRequest {
         }
 
         let data = ConfigData { mode, data };
-        let reply = self.client.put(&self.url, &data)?.send().await?;
 
-        check_status(reply).await?;
-        Ok(())
+        match &self.inner {
+            Inner::Rest { url } => {
+                let reply = self.client.put(url, &data)?.send().await?;
+
+                check_status(reply).await?;
+                Ok(())
+            }
+            #[cfg(feature = "websocket")]
+            Inner::Ws { message } => {
+                self.client
+                    .store()
+                    .send(MessageType::ConfigData, None, Some(message), &data)?;
+                Ok(())
+            }
+        }
     }
 }
 

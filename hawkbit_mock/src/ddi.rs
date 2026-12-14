@@ -249,6 +249,8 @@ pub struct Target {
     confirmation: RefCell<Option<PendingAction>>,
     deployment: RefCell<Option<PendingAction>>,
     cancel_action: RefCell<Option<PendingAction>>,
+    #[cfg(feature = "websocket")]
+    ws: RefCell<Option<crate::ws::WsServer>>,
 }
 
 impl Target {
@@ -258,7 +260,17 @@ impl Target {
         tenant: &str,
         client_auth: &ClientAuthorization,
     ) -> Self {
-        let poll = Self::create_poll(server, tenant, name, client_auth, None, None, None, None);
+        let poll = Self::create_poll(
+            server,
+            tenant,
+            name,
+            client_auth,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
         Target {
             name: name.to_string(),
             client_auth: client_auth.clone(),
@@ -269,6 +281,8 @@ impl Target {
             confirmation: RefCell::new(None),
             deployment: RefCell::new(None),
             cancel_action: RefCell::new(None),
+            #[cfg(feature = "websocket")]
+            ws: RefCell::new(None),
         }
     }
 
@@ -282,9 +296,13 @@ impl Target {
         confirmation: Option<&PendingAction>,
         deployment: Option<&PendingAction>,
         cancel_action: Option<&PendingAction>,
+        stream: Option<&str>,
     ) -> usize {
         let mut links = Map::new();
 
+        if let Some(href) = stream {
+            links.insert("stream".into(), json!({ "href": href }));
+        }
         if let Some(pending) = expected_config_data {
             links.insert("configData".into(), json!({ "href": pending.path }));
         }
@@ -338,10 +356,21 @@ impl Target {
             self.confirmation.borrow().as_ref(),
             self.deployment.borrow().as_ref(),
             self.cancel_action.borrow().as_ref(),
+            self.stream_url().as_deref(),
         ));
 
         let mut old = Mock::new(old, &self.server);
         old.delete();
+    }
+
+    #[cfg(feature = "websocket")]
+    fn stream_url(&self) -> Option<String> {
+        self.ws.borrow().as_ref().map(|ws| ws.url().to_string())
+    }
+
+    #[cfg(not(feature = "websocket"))]
+    fn stream_url(&self) -> Option<String> {
+        None
     }
 
     /// Request the target to upload its configuration to the server.
@@ -498,33 +527,7 @@ impl Target {
             });
 
             // Serve the artifacts
-            for chunk in deploy.chunks.iter() {
-                for (artifact, _md5, _sha1, _sha256) in chunk.artifacts.iter() {
-                    let file_name = artifact.file_name().unwrap().to_str().unwrap();
-                    let path = format!("/download/{}", file_name);
-
-                    if let Some(mock_fn) = &chunk.mock {
-                        self.server.mock(mock_fn);
-                    } else {
-                        self.server.mock(|when, then| {
-                            let when = when.method(GET).path(path);
-
-                            match &self.client_auth {
-                                ClientAuthorization::None => { /* do not require Authorization header */
-                                }
-                                ClientAuthorization::TargetToken(key) => {
-                                    when.header("Authorization", format!("TargetToken {}", key));
-                                }
-                                ClientAuthorization::GatewayToken(key) => {
-                                    when.header("Authorization", format!("GatewayToken {}", key));
-                                }
-                            };
-
-                            then.status(200).body_from_file(artifact.to_str().unwrap());
-                        });
-                    }
-                }
-            }
+            self.serve_artifacts(&deploy);
 
             self.confirmation.replace(None);
             self.deployment.replace(Some(PendingAction {
@@ -535,6 +538,117 @@ impl Target {
         }
 
         self.update_poll();
+    }
+
+    fn serve_artifacts(&self, deploy: &Deployment) {
+        for chunk in deploy.chunks.iter() {
+            for (artifact, _md5, _sha1, _sha256) in chunk.artifacts.iter() {
+                let file_name = artifact.file_name().unwrap().to_str().unwrap();
+                let path = format!("/download/{}", file_name);
+
+                if let Some(mock_fn) = &chunk.mock {
+                    self.server.mock(mock_fn);
+                } else {
+                    self.server.mock(|when, then| {
+                        let when = when.method(GET).path(path);
+
+                        match &self.client_auth {
+                            ClientAuthorization::None => { /* do not require Authorization header */
+                            }
+                            ClientAuthorization::TargetToken(key) => {
+                                when.header("Authorization", format!("TargetToken {}", key));
+                            }
+                            ClientAuthorization::GatewayToken(key) => {
+                                when.header("Authorization", format!("GatewayToken {}", key));
+                            }
+                        };
+
+                        then.status(200).body_from_file(artifact.to_str().unwrap());
+                    });
+                }
+            }
+        }
+    }
+
+    /// Serve the WebSocket stream (`ddi-ws.v1+json`) of the target and advertise it in the poll reply.
+    ///
+    /// Messages pushed with the `ws_*` methods are sent to the connected client, and sent again
+    /// after each reconnect until the client answered them.
+    #[cfg(feature = "websocket")]
+    pub fn enable_websocket(&self) {
+        if self.ws.borrow().is_some() {
+            return;
+        }
+
+        let authorization = match &self.client_auth {
+            ClientAuthorization::None => None,
+            ClientAuthorization::TargetToken(key) => Some(format!("TargetToken {}", key)),
+            ClientAuthorization::GatewayToken(key) => Some(format!("GatewayToken {}", key)),
+        };
+        let path = format!("/{}/controller/v1/{}/stream", self.tenant, self.name);
+        self.ws
+            .replace(Some(crate::ws::WsServer::start(path, authorization)));
+
+        self.update_poll();
+    }
+
+    #[cfg(feature = "websocket")]
+    fn with_ws<T>(&self, f: impl FnOnce(&crate::ws::WsServer) -> T) -> T {
+        let ws = self.ws.borrow();
+        f(ws.as_ref()
+            .expect("enable_websocket() must be called first"))
+    }
+
+    /// Push a deployment over the stream. Deployments requiring confirmation are pushed
+    /// as confirmation request. The artifacts are still served over HTTP.
+    #[cfg(feature = "websocket")]
+    pub fn ws_push_deployment(&self, deploy: Deployment) {
+        let base_url = self.server.url("/download");
+        let body = deploy.json(&base_url);
+
+        if deploy.confirmation_required {
+            self.with_ws(|ws| ws.push("confirmationBase", body));
+        } else {
+            self.serve_artifacts(&deploy);
+            self.with_ws(|ws| ws.push("deploymentBase", body));
+        }
+    }
+
+    /// Push a cancel action with id `id` stopping the action `stop_id` over the stream.
+    #[cfg(feature = "websocket")]
+    pub fn ws_push_cancel(&self, id: &str, stop_id: &str) {
+        let body = json!({ "id": id, "cancelAction": { "stopId": stop_id } });
+        self.with_ws(|ws| ws.push("cancelAction", body));
+    }
+
+    /// Request the target to upload its configuration over the stream.
+    #[cfg(feature = "websocket")]
+    pub fn ws_request_config(&self) {
+        self.with_ws(|ws| ws.push("configData", Value::Null));
+    }
+
+    /// Close the current stream connection with the given close code.
+    #[cfg(feature = "websocket")]
+    pub fn ws_close(&self, code: u16) {
+        self.with_ws(|ws| ws.close(code));
+    }
+
+    /// The messages received from the client over the stream, without heartbeats and duplicates.
+    #[cfg(feature = "websocket")]
+    pub fn ws_received(&self) -> Vec<Value> {
+        self.with_ws(|ws| ws.received())
+    }
+
+    /// Number of connections made by the client to the stream.
+    #[cfg(feature = "websocket")]
+    pub fn ws_connections(&self) -> usize {
+        self.with_ws(|ws| ws.connections())
+    }
+
+    /// Number of messages the client resent although they were already received.
+    #[cfg(feature = "websocket")]
+    pub fn ws_duplicates(&self) -> usize {
+        self.with_ws(|ws| ws.duplicates())
     }
 
     /// Configure the server to expect deployment feedback from the target.

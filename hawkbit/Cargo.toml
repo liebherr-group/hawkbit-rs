@@ -26,9 +26,11 @@ sha2 = { version = "0.10", optional = true }
 futures = "0.3"
 bytes = "1.0"
 ciborium = { version = "0.2", optional = true }
+tokio-tungstenite = { version = "0.30", optional = true, features = ["connect", "rustls-tls-native-roots"] }
+rand = { version = "0.10", optional = true }
 
 [dev-dependencies]
-hawkbit_mock = { path = "../hawkbit_mock/" }
+hawkbit_mock = { path = "../hawkbit_mock/", features = ["websocket"] }
 structopt = "0.3"
 anyhow = "1.0"
 log = "0.4"
@@ -43,3 +45,8 @@ hash-digest= ["dep:digest", "dep:strum"]
 hash-md5 = ["dep:md-5", "hash-digest"]
 hash-sha1 = ["dep:sha-1", "hash-digest"]
 hash-sha256 = ["dep:sha2", "hash-digest"]
+websocket = ["dep:tokio-tungstenite", "dep:rand", "tokio/sync", "tokio/rt", "tokio/macros"]
+
+[[example]]
+name = "websocket"
+required-features = ["websocket"]

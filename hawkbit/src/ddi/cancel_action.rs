@@ -6,8 +6,11 @@
 use serde::Deserialize;
 
 use crate::ddi::client::{check_status, Error};
-use crate::ddi::common::{send_feedback_internal, Execution, Finished};
-use crate::ddi::http::{decode, Http};
+use crate::ddi::common::{send_feedback, Address, Execution, Finished};
+use crate::ddi::feedback::Feedback;
+use crate::ddi::transport::{decode, Transport};
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::ServerMessage;
 
 /// A request from the server to cancel an update.
 ///
@@ -20,21 +23,49 @@ use crate::ddi::http::{decode, Http};
 /// Use [`CancelAction::send_feedback`] to send a custom result.
 #[derive(Debug)]
 pub struct CancelAction {
-    client: Http,
-    url: String,
+    client: Transport,
+    inner: Inner,
+}
+
+#[derive(Debug)]
+enum Inner {
+    Rest {
+        url: String,
+    },
+    #[cfg(feature = "websocket")]
+    Ws {
+        message: ServerMessage,
+    },
 }
 
 impl CancelAction {
-    pub(crate) fn new(client: Http, url: String) -> Self {
-        Self { client, url }
+    pub(crate) fn new(client: Transport, url: String) -> Self {
+        Self {
+            client,
+            inner: Inner::Rest { url },
+        }
+    }
+
+    #[cfg(feature = "websocket")]
+    pub(crate) fn from_message(client: Transport, message: ServerMessage) -> Self {
+        Self {
+            client,
+            inner: Inner::Ws { message },
+        }
     }
 
     /// Retrieve the details of this cancel action from the server.
     pub async fn fetch(&self) -> Result<CancelInfo, Error> {
-        let reply = self.client.get(&self.url).send().await?;
-        let reply = check_status(reply).await?;
+        match &self.inner {
+            Inner::Rest { url } => {
+                let reply = self.client.get(url).send().await?;
+                let reply = check_status(reply).await?;
 
-        decode::<CancelInfo>(reply).await
+                decode::<CancelInfo>(reply).await
+            }
+            #[cfg(feature = "websocket")]
+            Inner::Ws { message } => Ok(message.parse::<CancelInfo>()?),
+        }
     }
 
     /// Report that the action was cancelled successfully, closing the cancel action.
@@ -95,16 +126,21 @@ impl CancelAction {
         code: Option<i32>,
         details: Vec<&str>,
     ) -> Result<(), Error> {
-        send_feedback_internal(
-            &self.client,
-            &self.url,
-            execution,
-            finished,
-            None,
-            code,
-            details,
-        )
-        .await
+        let details = details.iter().map(|m| m.to_string()).collect();
+        let feedback = Feedback::new(execution, finished, None, code, details);
+
+        match &self.inner {
+            Inner::Rest { url } => send_feedback(&self.client, Address::Url(url), &feedback).await,
+            #[cfg(feature = "websocket")]
+            Inner::Ws { message } => {
+                send_feedback(&self.client, Address::Reply(message), &feedback).await?;
+                if feedback.is_terminal() {
+                    // the server should acknowledge the end of an action right away
+                    self.client.store().ping();
+                }
+                Ok(())
+            }
+        }
     }
 }
 

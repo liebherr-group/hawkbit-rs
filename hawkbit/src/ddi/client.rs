@@ -15,14 +15,16 @@ use std::time::Duration;
 use thiserror::Error;
 use url::Url;
 
-use crate::ddi::http::{decode, decode_error_body, ContentType, Http};
 use crate::ddi::poll;
+use crate::ddi::transport::{decode, decode_error_body, ContentType, Transport};
+#[cfg(feature = "websocket")]
+use crate::ddi::websocket::{ServerEvent, Session, WebsocketError};
 
 /// [Direct Device Integration](https://www.eclipse.org/hawkbit/apis/ddi_api/) client.
 #[derive(Debug, Clone)]
 pub struct Client {
     base_url: Url,
-    client: Http,
+    client: Transport,
 }
 
 /// The method of Authorization for the client and the secret authentification token.
@@ -76,6 +78,10 @@ pub enum Error {
     /// The server did not provide a usable download link for the artifact
     #[error("No download link provided for the artifact")]
     MissingDownloadLink,
+    /// WebSocket stream error
+    #[cfg(feature = "websocket")]
+    #[error(transparent)]
+    Websocket(#[from] WebsocketError),
 }
 
 impl Client {
@@ -119,6 +125,51 @@ impl Client {
 
         let reply = decode::<poll::ReplyInternal>(reply).await?;
         Ok(poll::Reply::new(reply, self.client.clone()))
+    }
+
+    /// Wait for the next event pushed by the server over the WebSocket stream.
+    ///
+    /// If no stream is open yet, the server is polled to find the stream link and a connection
+    /// is established. Feedback sent through the returned request objects goes over the stream.
+    ///
+    /// When the stream is closed an error is returned (see [`WebsocketError::StreamClosed`]). The
+    /// next call opens a new connection and resends the feedback the server did not acknowledge yet.
+    /// It is up to the caller to back off between attempts and to fall back to [`Client::poll`].
+    ///
+    /// This method is cancel safe.
+    #[cfg(feature = "websocket")]
+    pub async fn wait_for_update(&self) -> Result<ServerEvent, Error> {
+        let ws = self.client.ws();
+        let mut guard = ws.session.lock().await;
+
+        if guard.is_none() {
+            let url = self
+                .poll()
+                .await?
+                .stream_url()
+                .ok_or(WebsocketError::NoStream)?;
+            let session = Session::connect(&url, &ws.headers, &ws.epoch, ws.store.clone()).await?;
+            *guard = Some(session);
+        }
+
+        let Some(session) = guard.as_mut() else {
+            return Err(WebsocketError::StreamClosed(None).into());
+        };
+
+        loop {
+            match session.next().await {
+                Ok(message) => {
+                    let event = ServerEvent::from_message(message, self.client.clone());
+                    if let Some(event) = event {
+                        return Ok(event);
+                    }
+                }
+                Err(e) => {
+                    *guard = None;
+                    return Err(e.into());
+                }
+            }
+        }
     }
 }
 
@@ -271,13 +322,18 @@ impl ClientBuilder {
             }
         }
 
+        #[cfg(feature = "websocket")]
+        let ws_headers = headers.clone();
         let client = client_builder
             .default_headers(headers)
             .connection_verbose(true)
             .build()?;
+        let transport = Transport::new(client, content_type);
+        #[cfg(feature = "websocket")]
+        let transport = transport.with_ws_headers(ws_headers);
         Ok(Client {
             base_url,
-            client: Http::new(client, content_type),
+            client: transport,
         })
     }
 }

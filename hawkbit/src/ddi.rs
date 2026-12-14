@@ -18,8 +18,10 @@ mod config_data;
 mod confirmation_base;
 mod deployment_base;
 mod feedback;
-mod http;
 mod poll;
+mod transport;
+#[cfg(feature = "websocket")]
+mod websocket;
 
 pub use cancel_action::{CancelAction, CancelInfo};
 pub use client::{Client, ClientAuthorization, ClientBuilder, Error, ExceptionInfo, ServerError};
@@ -32,5 +34,7 @@ pub use deployment_base::{
     ActionHistory, Artifact, Chunk, DownloadedArtifact, MaintenanceWindow, Type, Update,
     UpdatePreFetch,
 };
-pub use http::ContentType;
 pub use poll::Reply;
+pub use transport::ContentType;
+#[cfg(feature = "websocket")]
+pub use websocket::{ServerEvent, WebsocketError};
