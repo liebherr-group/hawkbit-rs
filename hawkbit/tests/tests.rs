@@ -405,16 +405,12 @@ async fn confirmation() {
         .expect("missing confirmation request");
 
     // Decline the confirmation
-    let mut mock = target.expect_confirmation_feedback(
-        &deploy_id,
-        Some(-1),
-        ConfirmationResponse::Denied,
-        vec![],
-    );
+    let mut mock =
+        target.expect_confirmation_feedback(&deploy_id, None, ConfirmationResponse::Denied, vec![]);
     assert_eq!(mock.calls(), 0);
 
     confirmation
-        .decline()
+        .decline(None, vec![])
         .await
         .expect("Failed to send feedback");
     assert_eq!(mock.calls(), 1);
@@ -440,14 +436,14 @@ async fn confirmation() {
     // Accept the confirmation
     let mut mock = target.expect_confirmation_feedback(
         &deploy_id,
-        Some(1),
+        Some(200),
         ConfirmationResponse::Confirmed,
-        vec![],
+        vec!["Update accepted"],
     );
     assert_eq!(mock.calls(), 0);
 
     confirmation
-        .confirm()
+        .confirm(Some(200), vec!["Update accepted"])
         .await
         .expect("Failed to send feedback");
     assert_eq!(mock.calls(), 1);
