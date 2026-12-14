@@ -261,14 +261,7 @@ impl Target {
     /// let expected_config_data = json!({
     ///         "mode" : "merge",
     ///         "data" : {
-    ///             "awesome" : true,
-    ///         },
-    ///         "status" : {
-    ///             "result" : {
-    ///             "finished" : "success"
-    ///             },
-    ///             "execution" : "closed",
-    ///             "details" : [ "Some stuffs" ]
+    ///             "awesome" : "true",
     ///         }
     ///     });
     /// target.request_config(expected_config_data);
