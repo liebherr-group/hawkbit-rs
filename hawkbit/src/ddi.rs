@@ -24,7 +24,7 @@ mod poll;
 
 pub use cancel_action::CancelAction;
 pub use client::{Client, ClientAuthorization, Error};
-pub use common::{Execution, Finished};
+pub use common::{Execution, Finished, Progress};
 pub use config_data::{ConfigRequest, Mode};
 pub use confirmation_base::{ConfirmationInfo, ConfirmationRequest, ConfirmationResponse};
 #[cfg(feature = "hash-digest")]

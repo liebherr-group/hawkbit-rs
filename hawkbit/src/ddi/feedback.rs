@@ -5,11 +5,11 @@
 
 use serde::Serialize;
 
-use crate::ddi::common::{Execution, Finished};
+use crate::ddi::common::{Execution, Finished, Progress};
 
 #[derive(Debug, Serialize)]
-pub(crate) struct Feedback<T: Serialize> {
-    status: Status<T>,
+pub(crate) struct Feedback {
+    status: Status,
     timestamp: u64,
 }
 
@@ -22,29 +22,33 @@ fn timestamp_millis() -> u64 {
 }
 
 #[derive(Debug, Serialize)]
-struct Status<T: Serialize> {
+struct Status {
     execution: Execution,
-    result: ResultT<T>,
+    result: ResultT,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<i32>,
     details: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ResultT<T: Serialize> {
+pub struct ResultT {
     finished: Finished,
     #[serde(skip_serializing_if = "Option::is_none")]
-    progress: Option<T>,
+    progress: Option<Progress>,
 }
 
-impl<T: Serialize> Feedback<T> {
+impl Feedback {
     pub(crate) fn new(
         execution: Execution,
         finished: Finished,
-        progress: Option<T>,
+        progress: Option<Progress>,
+        code: Option<i32>,
         details: Vec<String>,
     ) -> Self {
         Self {
             status: Status {
                 execution,
+                code,
                 details,
                 result: ResultT { finished, progress },
             },

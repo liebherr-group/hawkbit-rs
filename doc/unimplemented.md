@@ -17,5 +17,4 @@ All paths are relative to `/{tenant}/controller/v1/{controllerId}`.
 
 - `actionHistory` query parameter on deploymentBase, confirmationBase and installedBase. The history in the reply is parsed but not exposed.
 - ETag-based conditional polling on `GET /{controllerId}`.
-- `code` field in action feedback (`DdiStatus`).
 - CBOR (`application/cbor`) request and response bodies; only JSON is used.

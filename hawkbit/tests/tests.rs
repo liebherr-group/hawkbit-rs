@@ -8,7 +8,8 @@ use std::{path::PathBuf, time::Duration};
 use bytes::Bytes;
 use futures::prelude::*;
 use hawkbit::ddi::{
-    Client, ConfirmationResponse, Error, Execution, Finished, MaintenanceWindow, Mode, Type,
+    Client, ConfirmationResponse, Error, Execution, Finished, MaintenanceWindow, Mode, Progress,
+    Type,
 };
 use httpmock::Method::GET;
 use httpmock::{Then, When};
@@ -352,38 +353,43 @@ async fn send_deployment_feedback() {
         Execution::Proceeding,
         Finished::None,
         None,
+        None,
         vec!["Downloading"],
     );
     assert_eq!(mock.calls(), 0);
 
     update
-        .send_feedback(Execution::Proceeding, Finished::None, vec!["Downloading"])
+        .send_feedback(
+            Execution::Proceeding,
+            Finished::None,
+            None,
+            vec!["Downloading"],
+        )
         .await
         .expect("Failed to send feedback");
     assert_eq!(mock.calls(), 1);
     mock.delete();
 
-    // Send feedback with progress
+    // Send feedback with progress and code
     let mut mock = target.expect_deployment_feedback(
         &deploy_id,
         Execution::Closed,
         Finished::Success,
-        Some(json!({"awesome": true})),
+        Some(json!({"cnt": 2, "of": 5})),
+        Some(200),
         vec!["Done"],
     );
     assert_eq!(mock.calls(), 0);
-
-    #[derive(Serialize)]
-    struct Progress {
-        awesome: bool,
-    }
-    let progress = Progress { awesome: true };
 
     update
         .send_feedback_with_progress(
             Execution::Closed,
             Finished::Success,
-            Some(progress),
+            Progress {
+                cnt: 2,
+                of: Some(5),
+            },
+            Some(200),
             vec!["Done"],
         )
         .await
@@ -701,12 +707,18 @@ async fn cancel_action() {
         &id,
         Execution::Proceeding,
         Finished::None,
+        Some(200),
         vec!["Cancelling"],
     );
     assert_eq!(mock.calls(), 0);
 
     cancel_action
-        .send_feedback(Execution::Proceeding, Finished::None, vec!["Cancelling"])
+        .send_feedback(
+            Execution::Proceeding,
+            Finished::None,
+            Some(200),
+            vec!["Cancelling"],
+        )
         .await
         .expect("Failed to send feedback");
     assert_eq!(mock.calls(), 1);
