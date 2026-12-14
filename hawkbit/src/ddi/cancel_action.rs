@@ -6,7 +6,7 @@
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::ddi::client::Error;
+use crate::ddi::client::{check_status, Error};
 use crate::ddi::common::{send_feedback_internal, Execution, Finished};
 
 /// A request from the server to cancel an update.
@@ -32,7 +32,7 @@ impl CancelAction {
     /// Retrieve the details of this cancel action from the server.
     pub async fn fetch(&self) -> Result<CancelInfo, Error> {
         let reply = self.client.get(&self.url).send().await?;
-        reply.error_for_status_ref()?;
+        let reply = check_status(reply).await?;
 
         Ok(reply.json::<CancelInfo>().await?)
     }

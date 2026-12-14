@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use reqwest::Client;
 use serde::Serialize;
 
+use crate::ddi::client::check_status;
 use crate::ddi::Error;
 
 /// A request from the server asking to upload the device configuration.
@@ -38,7 +39,7 @@ impl ConfigRequest {
         let data = ConfigData { mode, data };
         let reply = self.client.put(&self.url).json(&data).send().await?;
 
-        reply.error_for_status()?;
+        check_status(reply).await?;
         Ok(())
     }
 }

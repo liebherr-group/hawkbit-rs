@@ -23,7 +23,7 @@ mod feedback;
 mod poll;
 
 pub use cancel_action::{CancelAction, CancelInfo};
-pub use client::{Client, ClientAuthorization, Error};
+pub use client::{Client, ClientAuthorization, Error, ExceptionInfo, ServerError};
 pub use common::{Execution, Finished, Progress};
 pub use config_data::{ConfigRequest, Mode};
 pub use confirmation_base::{ConfirmationInfo, ConfirmationRequest, ConfirmationResponse};
