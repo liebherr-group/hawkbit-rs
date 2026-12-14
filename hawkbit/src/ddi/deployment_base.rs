@@ -132,9 +132,17 @@ struct ArtifactInternal {
 #[derive(Debug, Deserialize, Clone, Default)]
 #[allow(dead_code)]
 struct Hashes {
+    #[serde(default, deserialize_with = "lowercase")]
     sha1: Option<String>,
+    #[serde(default, deserialize_with = "lowercase")]
     md5: Option<String>,
+    #[serde(default, deserialize_with = "lowercase")]
     sha256: Option<String>,
+}
+
+/// The checksums are compared against lowercase hex digests.
+fn lowercase<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.map(|s| s.to_lowercase()))
 }
 
 impl<'de> Deserialize<'de> for Links {
@@ -925,6 +933,34 @@ mod tests {
                 .unwrap();
         assert_eq!(a.hashes.md5.as_deref(), Some("b"));
         assert!(a.hashes.sha1.is_none() && a.hashes.sha256.is_none());
+    }
+
+    #[test]
+    fn checksums_are_lowercased() {
+        let a: ArtifactInternal = serde_json::from_str(
+            r#"{"filename": "f", "hashes": {"sha1": "AB12", "md5": "Cd34", "sha256": "EF56"}}"#,
+        )
+        .unwrap();
+        assert_eq!(a.hashes.sha1.as_deref(), Some("ab12"));
+        assert_eq!(a.hashes.md5.as_deref(), Some("cd34"));
+        assert_eq!(a.hashes.sha256.as_deref(), Some("ef56"));
+    }
+
+    #[cfg(feature = "hash-md5")]
+    #[tokio::test]
+    async fn uppercase_checksum_matches() {
+        let path = std::env::temp_dir().join(format!("hawkbitrs-empty-{}", std::process::id()));
+        tokio::fs::write(&path, b"").await.unwrap();
+
+        // md5 of an empty file
+        let a: ArtifactInternal = serde_json::from_str(
+            r#"{"filename": "f", "hashes": {"md5": "D41D8CD98F00B204E9800998ECF8427E"}}"#,
+        )
+        .unwrap();
+        let downloaded = DownloadedArtifact::new(path.clone(), a.hashes);
+        let result = downloaded.check_md5().await;
+        tokio::fs::remove_file(&path).await.unwrap();
+        result.unwrap();
     }
 
     #[test]
