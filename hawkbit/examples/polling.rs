@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
-use hawkbit::ddi::{Client, ClientAuthorization, ContentType, Execution, Finished};
+use hawkbit::ddi::{Client, ClientAuthorization, Execution, Finished};
 use structopt::StructOpt;
 use tokio::time::sleep;
 
@@ -23,17 +23,9 @@ struct Opt {
 async fn main() -> Result<()> {
     let opt = Opt::from_args();
 
-    let auth = ClientAuthorization::TargetToken(opt.key);
-    let ddi = Client::new(
-        &opt.url,
-        &opt.tenant,
-        &opt.controller,
-        auth,
-        None,
-        None,
-        None,
-        ContentType::Json,
-    )?;
+    let ddi = Client::builder(&opt.url, &opt.tenant, &opt.controller)
+        .authorization(ClientAuthorization::TargetToken(opt.key))
+        .build()?;
 
     loop {
         let reply = ddi.poll().await?;

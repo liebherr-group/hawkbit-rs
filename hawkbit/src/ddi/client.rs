@@ -10,6 +10,7 @@ use reqwest::{Identity, Response, StatusCode};
 use serde::Deserialize;
 use std::fs::File;
 use std::io::Read;
+use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
 use url::Url;
@@ -78,70 +79,6 @@ pub enum Error {
 }
 
 impl Client {
-    /// Create a new DDI client.
-    ///
-    /// # Arguments
-    /// * `url`: the URL of the hawkBit server, such as `http://my-server.com:8080`
-    /// * `tenant`: the server tenant
-    /// * `controller_id`: the id of the controller
-    /// * `authorization`: the authorization method and secret authentification token of the controller
-    /// * `server_cert`: optional path to the server's certificate file
-    /// * `client_cert`: optional path to the client's certificate file
-    /// * `timeout`: optional timeout duration for the client
-    /// * `content_type`: the encoding of the requests and of the replies asked from the server
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        url: &str,
-        tenant: &str,
-        controller_id: &str,
-        authorization: ClientAuthorization,
-        server_cert: Option<&str>,
-        client_cert: Option<&str>,
-        timeout: Option<Duration>,
-        content_type: ContentType,
-    ) -> Result<Self, Error> {
-        let mut client_builder = reqwest::Client::builder();
-
-        if let Some(cert_file) = client_cert {
-            let mut buf = Vec::new();
-            File::open(cert_file)?.read_to_end(&mut buf)?;
-            let identity = Identity::from_pem(&buf)?;
-            client_builder = client_builder.identity(identity);
-        }
-
-        // Set the server certificate if provided
-        if let Some(cert_file) = server_cert {
-            let mut buf = Vec::new();
-            File::open(cert_file)?.read_to_end(&mut buf)?;
-
-            if cert_file.ends_with(".crt") {
-                let certs = reqwest::Certificate::from_pem_bundle(&buf)?;
-                client_builder = client_builder.tls_certs_only(certs);
-            } else {
-                let cert = reqwest::Certificate::from_pem(&buf)?;
-                client_builder = client_builder.tls_certs_only(vec![cert]);
-            }
-
-            client_builder = client_builder.https_only(true);
-        }
-
-        // Add timeouts to all connections
-        if let Some(timeout) = timeout {
-            client_builder = client_builder
-                .connect_timeout(timeout)
-                .read_timeout(timeout);
-        }
-
-        Self::new_from_client_builder(
-            url,
-            tenant,
-            controller_id,
-            authorization,
-            client_builder,
-            content_type,
-        )
-    }
-
     /// Create a new DDI client from a pre-configured `reqwest::ClientBuilder`.
     ///
     /// # Arguments
@@ -159,6 +96,158 @@ impl Client {
         client_builder: reqwest::ClientBuilder,
         content_type: ContentType,
     ) -> Result<Self, Error> {
+        ClientBuilder::new(url, tenant, controller_id)
+            .authorization(authorization)
+            .reqwest_builder(client_builder)
+            .content_type(content_type)
+            .build()
+    }
+
+    /// Create a [`ClientBuilder`] to configure a new DDI client.
+    ///
+    /// # Arguments
+    /// * `url`: the URL of the hawkBit server, such as `http://my-server.com:8080`
+    /// * `tenant`: the server tenant
+    /// * `controller_id`: the id of the controller
+    pub fn builder(url: &str, tenant: &str, controller_id: &str) -> ClientBuilder {
+        ClientBuilder::new(url, tenant, controller_id)
+    }
+
+    /// Poll the server for updates
+    pub async fn poll(&self) -> Result<poll::Reply, Error> {
+        let reply = check_status(self.client.get(self.base_url.clone()).send().await?).await?;
+
+        let reply = decode::<poll::ReplyInternal>(reply).await?;
+        Ok(poll::Reply::new(reply, self.client.clone()))
+    }
+}
+
+/// Builder of [`Client`], see [`Client::builder`].
+///
+/// By default, no authorization header is sent, the requests are encoded as JSON and no
+/// certificates or timeouts are configured.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use hawkbit::ddi::{Client, ClientAuthorization};
+///
+/// let client = Client::builder("http://localhost:8080", "DEFAULT", "Target1")
+///     .authorization(ClientAuthorization::TargetToken("secret".to_string()))
+///     .timeout(Duration::from_secs(30))
+///     .build();
+/// assert!(client.is_ok());
+/// ```
+#[derive(Debug)]
+pub struct ClientBuilder {
+    url: String,
+    tenant: String,
+    controller_id: String,
+    authorization: ClientAuthorization,
+    server_cert: Option<PathBuf>,
+    client_cert: Option<PathBuf>,
+    timeout: Option<Duration>,
+    content_type: ContentType,
+    client_builder: reqwest::ClientBuilder,
+}
+
+impl ClientBuilder {
+    /// Create a new builder, see [`Client::builder`].
+    pub fn new(url: &str, tenant: &str, controller_id: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            tenant: tenant.to_string(),
+            controller_id: controller_id.to_string(),
+            authorization: ClientAuthorization::None,
+            server_cert: None,
+            client_cert: None,
+            timeout: None,
+            content_type: ContentType::default(),
+            client_builder: reqwest::Client::builder(),
+        }
+    }
+
+    /// Set the authorization method and secret authentification token of the controller.
+    pub fn authorization(mut self, authorization: ClientAuthorization) -> Self {
+        self.authorization = authorization;
+        self
+    }
+
+    /// Set the path to the server's certificate file, HTTPS is then required.
+    pub fn server_cert(mut self, path: impl Into<PathBuf>) -> Self {
+        self.server_cert = Some(path.into());
+        self
+    }
+
+    /// Set the path to the client's certificate file.
+    pub fn client_cert(mut self, path: impl Into<PathBuf>) -> Self {
+        self.client_cert = Some(path.into());
+        self
+    }
+
+    /// Set the connect and read timeout of the client.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Set the encoding of the requests and of the replies asked from the server.
+    pub fn content_type(mut self, content_type: ContentType) -> Self {
+        self.content_type = content_type;
+        self
+    }
+
+    /// Start from a pre-configured `reqwest::ClientBuilder`, the other settings are applied on top of it.
+    pub fn reqwest_builder(mut self, client_builder: reqwest::ClientBuilder) -> Self {
+        self.client_builder = client_builder;
+        self
+    }
+
+    /// Create the [`Client`].
+    pub fn build(self) -> Result<Client, Error> {
+        let Self {
+            url,
+            tenant,
+            controller_id,
+            authorization,
+            server_cert,
+            client_cert,
+            timeout,
+            content_type,
+            mut client_builder,
+        } = self;
+
+        if let Some(cert_file) = client_cert {
+            let mut buf = Vec::new();
+            File::open(cert_file)?.read_to_end(&mut buf)?;
+            let identity = Identity::from_pem(&buf)?;
+            client_builder = client_builder.identity(identity);
+        }
+
+        // Set the server certificate if provided
+        if let Some(cert_file) = server_cert {
+            let mut buf = Vec::new();
+            File::open(&cert_file)?.read_to_end(&mut buf)?;
+
+            if cert_file.extension().is_some_and(|e| e == "crt") {
+                let certs = reqwest::Certificate::from_pem_bundle(&buf)?;
+                client_builder = client_builder.tls_certs_only(certs);
+            } else {
+                let cert = reqwest::Certificate::from_pem(&buf)?;
+                client_builder = client_builder.tls_certs_only(vec![cert]);
+            }
+
+            client_builder = client_builder.https_only(true);
+        }
+
+        // Add timeouts to all connections
+        if let Some(timeout) = timeout {
+            client_builder = client_builder
+                .connect_timeout(timeout)
+                .read_timeout(timeout);
+        }
+
         let host: Url = url.parse()?;
         let path = format!("{}/controller/v1/{}", tenant, controller_id);
         let base_url = host.join(&path)?;
@@ -186,18 +275,10 @@ impl Client {
             .default_headers(headers)
             .connection_verbose(true)
             .build()?;
-        Ok(Self {
+        Ok(Client {
             base_url,
             client: Http::new(client, content_type),
         })
-    }
-
-    /// Poll the server for updates
-    pub async fn poll(&self) -> Result<poll::Reply, Error> {
-        let reply = check_status(self.client.get(self.base_url.clone()).send().await?).await?;
-
-        let reply = decode::<poll::ReplyInternal>(reply).await?;
-        Ok(poll::Reply::new(reply, self.client.clone()))
     }
 }
 
