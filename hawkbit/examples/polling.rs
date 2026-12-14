@@ -97,7 +97,10 @@ async fn main() -> Result<()> {
             println!("Action cancelled");
         }
 
-        let t = reply.polling_sleep()?;
+        // Fall back to a default when the server gives no polling interval
+        let t = reply
+            .polling_sleep()?
+            .unwrap_or(std::time::Duration::from_secs(30));
         sleep(t).await;
     }
 }
