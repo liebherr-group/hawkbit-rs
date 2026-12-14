@@ -22,7 +22,7 @@ mod deployment_base;
 mod feedback;
 mod poll;
 
-pub use cancel_action::CancelAction;
+pub use cancel_action::{CancelAction, CancelInfo};
 pub use client::{Client, ClientAuthorization, Error};
 pub use common::{Execution, Finished, Progress};
 pub use config_data::{ConfigRequest, Mode};
@@ -30,6 +30,7 @@ pub use confirmation_base::{ConfirmationInfo, ConfirmationRequest, ConfirmationR
 #[cfg(feature = "hash-digest")]
 pub use deployment_base::ChecksumType;
 pub use deployment_base::{
-    Artifact, Chunk, DownloadedArtifact, MaintenanceWindow, Type, Update, UpdatePreFetch,
+    ActionHistory, Artifact, Chunk, DownloadedArtifact, MaintenanceWindow, Type, Update,
+    UpdatePreFetch,
 };
 pub use poll::Reply;

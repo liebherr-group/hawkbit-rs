@@ -680,11 +680,13 @@ async fn cancel_action() {
     assert!(reply.update().is_none());
     let cancel_action = reply.cancel_action().expect("missing cancel action");
 
-    let id = cancel_action
-        .id()
+    let info = cancel_action
+        .fetch()
         .await
-        .expect("failed to fetch cancel action id");
+        .expect("failed to fetch cancel action");
+    let id = info.stop_id().to_string();
     assert_eq!(id, "10");
+    assert_eq!(info.action_id(), Some("10"));
 
     assert_eq!(target.poll_hits(), 1);
     assert_eq!(target.cancel_action_hits(), 1);

@@ -11,7 +11,8 @@ use crate::ddi::common::{send_feedback_internal, Execution, Finished};
 
 /// A request from the server to cancel an update.
 ///
-/// Call [`CancelAction::id()`] to retrieve the ID of the action to cancel.
+/// Call [`CancelAction::fetch()`] to retrieve the details of the request,
+/// such as the ID of the action to cancel.
 ///
 /// Cancel actions need to be closed by sending feedback to the server using
 /// [`CancelAction::send_feedback`] with either
@@ -27,13 +28,12 @@ impl CancelAction {
         Self { client, url }
     }
 
-    /// Retrieve the id of the action to cancel.
-    pub async fn id(&self) -> Result<String, Error> {
+    /// Retrieve the details of this cancel action from the server.
+    pub async fn fetch(&self) -> Result<CancelInfo, Error> {
         let reply = self.client.get(&self.url).send().await?;
         reply.error_for_status_ref()?;
 
-        let reply = reply.json::<CancelReply>().await?;
-        Ok(reply.cancel_action.stop_id)
+        Ok(reply.json::<CancelInfo>().await?)
     }
 
     /// Send feedback to server about this cancel action.
@@ -63,16 +63,47 @@ impl CancelAction {
     }
 }
 
-#[allow(dead_code)]
+/// The details of a cancel action.
 #[derive(Debug, Deserialize)]
-struct CancelReply {
-    id: String,
+pub struct CancelInfo {
+    id: Option<String>,
     #[serde(rename = "cancelAction")]
     cancel_action: CancelActionReply,
+}
+
+impl CancelInfo {
+    /// The id of the cancel action itself, if provided by the server.
+    pub fn action_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    /// The id of the action that needs to be canceled.
+    pub fn stop_id(&self) -> &str {
+        &self.cancel_action.stop_id
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct CancelActionReply {
     #[serde(rename = "stopId")]
     stop_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_info() {
+        let info: CancelInfo =
+            serde_json::from_str(r#"{"id": "11", "cancelAction": {"stopId": "12"}}"#).unwrap();
+        assert_eq!(info.action_id(), Some("11"));
+        assert_eq!(info.stop_id(), "12");
+
+        // the id of the cancel action is optional
+        let info: CancelInfo =
+            serde_json::from_str(r#"{"cancelAction": {"stopId": "12"}}"#).unwrap();
+        assert_eq!(info.action_id(), None);
+        assert_eq!(info.stop_id(), "12");
+    }
 }

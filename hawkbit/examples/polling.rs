@@ -79,7 +79,10 @@ async fn main() -> Result<()> {
         }
 
         if let Some(cancel_action) = reply.cancel_action() {
-            println!("Action to cancel: {}", cancel_action.id().await?);
+            println!(
+                "Action to cancel: {}",
+                cancel_action.fetch().await?.stop_id()
+            );
 
             cancel_action
                 .send_feedback(
