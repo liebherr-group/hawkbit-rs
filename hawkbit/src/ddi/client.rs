@@ -56,6 +56,13 @@ pub enum Error {
     #[cfg(feature = "hash-digest")]
     #[error("Invalid Checksum")]
     ChecksumError(crate::ddi::deployment_base::ChecksumType),
+    /// The server did not provide the checksum to verify against
+    #[cfg(feature = "hash-digest")]
+    #[error("No {0} checksum provided by the server")]
+    MissingChecksum(crate::ddi::deployment_base::ChecksumType),
+    /// The server did not provide a usable download link for the artifact
+    #[error("No download link provided for the artifact")]
+    MissingDownloadLink,
 }
 
 impl Client {
