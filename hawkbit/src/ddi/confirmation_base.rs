@@ -5,7 +5,7 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 
 use crate::ddi::client::Error;
-use crate::ddi::deployment_base::{Chunk, Deployment};
+use crate::ddi::deployment_base::{ActionHistory, Chunk, Deployment, MaintenanceWindow, Type};
 
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -147,12 +147,45 @@ impl ConfirmationInfo {
     pub fn action_id(&self) -> &str {
         &self.reply.id
     }
+
+    /// Handling for the download part of the provisioning process, if specified by the server.
+    pub fn download_type(&self) -> Option<Type> {
+        self.reply.confirmation.download
+    }
+
+    /// Handling for the update part of the provisioning process, if specified by the server.
+    pub fn update_type(&self) -> Option<Type> {
+        self.reply.confirmation.update
+    }
+
+    /// If set, the update is part of a maintenance window.
+    pub fn maintenance_window(&self) -> Option<MaintenanceWindow> {
+        self.reply.confirmation.maintenance_window
+    }
+
+    /// An iterator on all the software chunks of the update.
+    pub fn chunks(&self) -> impl Iterator<Item = Chunk<'_>> {
+        let client = self.client.clone();
+
+        self.reply
+            .confirmation
+            .chunks
+            .iter()
+            .map(move |c| Chunk::new(c, client.clone()))
+    }
+
+    /// The deployment history reported by the server, if any.
+    pub fn action_history(&self) -> Option<&ActionHistory> {
+        self.reply.action_history.as_ref()
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Reply {
     id: String,
     confirmation: Deployment,
+    #[serde(rename = "actionHistory")]
+    action_history: Option<ActionHistory>,
 }
 
 /// The response to a confirmation request.
@@ -184,5 +217,75 @@ impl Confirmation {
             code,
             details,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(body: &str) -> ConfirmationInfo {
+        ConfirmationInfo {
+            client: Client::new(),
+            reply: serde_json::from_str(body).unwrap(),
+        }
+    }
+
+    #[test]
+    fn minimal_reply() {
+        let info = info(r#"{"id": "6", "confirmation": {"chunks": []}}"#);
+        assert_eq!(info.action_id(), "6");
+        assert_eq!(info.download_type(), None);
+        assert_eq!(info.update_type(), None);
+        assert_eq!(info.maintenance_window(), None);
+        assert_eq!(info.chunks().count(), 0);
+        assert!(info.action_history().is_none());
+    }
+
+    #[test]
+    fn full_reply() {
+        let info = info(
+            r#"{
+                "id": "6",
+                "confirmation": {
+                    "download": "forced",
+                    "update": "attempt",
+                    "maintenanceWindow": "available",
+                    "chunks": [{
+                        "part": "os", "name": "n", "version": "1",
+                        "artifacts": [{"filename": "f", "_links": {
+                            "download": {"href": "https://h/f"},
+                            "md5sum": {"href": "https://h/f.MD5SUM"}
+                        }}]
+                    }]
+                },
+                "actionHistory": {"status": "WAIT_FOR_CONFIRMATION", "messages": ["a", "b"]},
+                "_links": {"confirmationBase": {"href": "http://h/6"}}
+            }"#,
+        );
+        assert_eq!(info.download_type(), Some(Type::Forced));
+        assert_eq!(info.update_type(), Some(Type::Attempt));
+        assert_eq!(
+            info.maintenance_window(),
+            Some(MaintenanceWindow::Available)
+        );
+        assert_eq!(info.chunks().count(), 1);
+
+        // the artifacts are usable (e.g. to download them) before confirming
+        let chunk = info.chunks().next().unwrap();
+        let artifact = chunk.artifacts().next().unwrap();
+        assert_eq!(artifact.filename(), "f");
+
+        let history = info.action_history().unwrap();
+        assert_eq!(history.status(), Some("WAIT_FOR_CONFIRMATION"));
+        assert_eq!(history.messages(), ["a", "b"]);
+    }
+
+    #[test]
+    fn empty_action_history() {
+        let info = info(r#"{"id": "6", "confirmation": {"chunks": []}, "actionHistory": {}}"#);
+        let history = info.action_history().unwrap();
+        assert_eq!(history.status(), None);
+        assert!(history.messages().is_empty());
     }
 }

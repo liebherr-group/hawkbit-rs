@@ -62,7 +62,6 @@ impl UpdatePreFetch {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct Reply {
     id: String,
     deployment: Deployment,
@@ -72,10 +71,10 @@ struct Reply {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Deployment {
-    download: Option<Type>,
-    update: Option<Type>,
+    pub(crate) download: Option<Type>,
+    pub(crate) update: Option<Type>,
     #[serde(rename = "maintenanceWindow")]
-    maintenance_window: Option<MaintenanceWindow>,
+    pub(crate) maintenance_window: Option<MaintenanceWindow>,
     pub(crate) chunks: Vec<ChunkInternal>,
 }
 
@@ -228,12 +227,26 @@ struct Links {
     https: Option<Download>,
 }
 
+/// Current deployment state, based on the feedback previously sent by the device.
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-struct ActionHistory {
-    status: String,
+pub struct ActionHistory {
+    status: Option<String>,
     #[serde(default)]
     messages: Vec<String>,
+}
+
+impl ActionHistory {
+    /// Status of the deployment, such as `RUNNING`.
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// Messages previously sent to the feedback channel, in LIFO order.
+    ///
+    /// The first message is set by the system and describes the trigger of the deployment.
+    pub fn messages(&self) -> &[String] {
+        &self.messages
+    }
 }
 
 /// A pending update to deploy.
@@ -267,6 +280,11 @@ impl Update {
     /// If set, the update is part of a maintenance window.
     pub fn maintenance_window(&self) -> Option<MaintenanceWindow> {
         self.info.deployment.maintenance_window
+    }
+
+    /// The deployment history reported by the server, if any.
+    pub fn action_history(&self) -> Option<&ActionHistory> {
+        self.info.action_history.as_ref()
     }
 
     /// An iterator on all the software chunks of the update.
