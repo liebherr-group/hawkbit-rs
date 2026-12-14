@@ -41,15 +41,25 @@ impl CancelAction {
     /// # Arguments
     /// * `execution`: status of the action execution.
     /// * `finished`: defined status of the result. The action will be kept open on the server until the controller on the device reports either [`Finished::Success`] or [`Finished::Failure`].
+    /// * `code`: optional individual status code.
     /// * `details`: list of details message information.
     pub async fn send_feedback(
         &self,
         execution: Execution,
         finished: Finished,
+        code: Option<i32>,
         details: Vec<&str>,
     ) -> Result<(), Error> {
-        send_feedback_internal::<bool>(&self.client, &self.url, execution, finished, None, details)
-            .await
+        send_feedback_internal(
+            &self.client,
+            &self.url,
+            execution,
+            finished,
+            None,
+            code,
+            details,
+        )
+        .await
     }
 }
 

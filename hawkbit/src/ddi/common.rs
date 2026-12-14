@@ -56,12 +56,23 @@ pub enum Finished {
     None,
 }
 
-pub(crate) async fn send_feedback_internal<T: Serialize>(
+#[derive(Debug, Serialize, Clone, Copy, PartialEq)]
+/// Progress assumption of the device (currently not supported by the server).
+pub struct Progress {
+    /// Achieved amount
+    pub cnt: i32,
+    /// Maximum levels
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<i32>,
+}
+
+pub(crate) async fn send_feedback_internal(
     client: &Client,
     url: &str,
     execution: Execution,
     finished: Finished,
-    progress: Option<T>,
+    progress: Option<Progress>,
+    code: Option<i32>,
     details: Vec<&str>,
 ) -> Result<(), Error> {
     let mut url: Url = url.parse()?;
@@ -74,7 +85,7 @@ pub(crate) async fn send_feedback_internal<T: Serialize>(
     url.set_query(None);
 
     let details = details.iter().map(|m| m.to_string()).collect();
-    let feedback = Feedback::new(execution, finished, progress, details);
+    let feedback = Feedback::new(execution, finished, progress, code, details);
 
     let reply = client.post(url.to_string()).json(&feedback).send().await?;
     reply.error_for_status()?;

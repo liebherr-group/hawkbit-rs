@@ -62,7 +62,12 @@ async fn main() -> Result<()> {
             dbg!(&update);
 
             update
-                .send_feedback(Execution::Proceeding, Finished::None, vec!["Downloading"])
+                .send_feedback(
+                    Execution::Proceeding,
+                    Finished::None,
+                    None,
+                    vec!["Downloading"],
+                )
                 .await?;
 
             let artifacts = update.download(Path::new("./download/")).await?;
@@ -79,7 +84,7 @@ async fn main() -> Result<()> {
             }
 
             update
-                .send_feedback(Execution::Closed, Finished::Success, vec![])
+                .send_feedback(Execution::Closed, Finished::Success, None, vec![])
                 .await?;
         }
 
@@ -87,11 +92,16 @@ async fn main() -> Result<()> {
             println!("Action to cancel: {}", cancel_action.id().await?);
 
             cancel_action
-                .send_feedback(Execution::Proceeding, Finished::None, vec!["Cancelling"])
+                .send_feedback(
+                    Execution::Proceeding,
+                    Finished::None,
+                    None,
+                    vec!["Cancelling"],
+                )
                 .await?;
 
             cancel_action
-                .send_feedback(Execution::Closed, Finished::Success, vec![])
+                .send_feedback(Execution::Closed, Finished::Success, None, vec![])
                 .await?;
 
             println!("Action cancelled");

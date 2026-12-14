@@ -469,6 +469,7 @@ impl Target {
     ///         Execution::Closed,
     ///         Finished::Success,
     ///         Some(json!({"awesome": true})),
+    ///         Some(200),
     ///         vec!["Done"],
     ///     );
     /// assert_eq!(mock.hits(), 0);
@@ -482,10 +483,11 @@ impl Target {
         execution: Execution,
         finished: Finished,
         progress: Option<serde_json::Value>,
+        code: Option<i32>,
         details: Vec<&str>,
     ) -> Mock<'_> {
         self.server.mock(|when, then| {
-            let expected = match progress {
+            let mut expected = match progress {
                 Some(progress) => json!({
                     "status": {
                         "result": {
@@ -506,6 +508,9 @@ impl Target {
                     },
                 }),
             };
+            if let Some(code) = code {
+                expected["status"]["code"] = json!(code);
+            }
 
             let when = when
                 .method(POST)
@@ -676,6 +681,7 @@ impl Target {
     ///         "10",
     ///         Execution::Closed,
     ///         Finished::Success,
+    ///         Some(200),
     ///         vec!["Cancelled"],
     ///     );
     /// assert_eq!(mock.hits(), 0);
@@ -688,10 +694,11 @@ impl Target {
         cancel_id: &str,
         execution: Execution,
         finished: Finished,
+        code: Option<i32>,
         details: Vec<&str>,
     ) -> Mock<'_> {
         self.server.mock(|when, then| {
-            let expected = json!({
+            let mut expected = json!({
                 "status": {
                     "result": {
                         "finished": finished
@@ -700,6 +707,9 @@ impl Target {
                     "details": details,
                 },
             });
+            if let Some(code) = code {
+                expected["status"]["code"] = json!(code);
+            }
 
             let when = when
                 .method(POST)
