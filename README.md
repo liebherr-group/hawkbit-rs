@@ -7,3 +7,5 @@ to implement [Eclipse hawkBit](https://www.eclipse.org/hawkbit/) clients:
 - [hawkbit_mock](hawkbit_mock/): mock server to use for testing
   [![](https://img.shields.io/crates/v/hawkbit_mock.svg)](https://crates.io/crates/hawkbit_mock)
   [![](https://docs.rs/hawkbit_mock/badge.svg)](https://docs.rs/hawkbit_mock/)
+
+Some DDI endpoints are not implemented yet, see [doc/unimplemented.md](doc/unimplemented.md).
