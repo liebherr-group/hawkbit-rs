@@ -28,32 +28,33 @@ impl ConfirmationRequest {
     }
 
     /// Confirm the confirmation request. The server should then proceed with the update and make a deploymentBase available.
-    pub async fn confirm(self) -> Result<(), Error> {
-        let confirmation = Confirmation::new(ConfirmationResponse::Confirmed, 1);
-
-        // get feedback url
-        let mut url: Url = self.url.parse()?;
-        {
-            let mut paths = url
-                .path_segments_mut()
-                .map_err(|_| url::ParseError::SetHostOnCannotBeABaseUrl)?;
-            paths.push("feedback");
-        }
-        url.set_query(None);
-
-        let reply = self
-            .client
-            .post(url.to_string())
-            .json(&confirmation)
-            .send()
-            .await?;
-        reply.error_for_status_ref()?;
-        Ok(())
+    ///
+    /// # Arguments
+    /// * `code`: optional individual status code.
+    /// * `details`: list of details message information.
+    pub async fn confirm(self, code: Option<i32>, details: Vec<&str>) -> Result<(), Error> {
+        self.send_feedback(ConfirmationResponse::Confirmed, code, details)
+            .await
     }
 
     /// Decline the confirmation request. This will not change the status on the server and the same confirmation request will be received on the next poll.
-    pub async fn decline(self) -> Result<(), Error> {
-        let confirmation = Confirmation::new(ConfirmationResponse::Denied, -1);
+    ///
+    /// # Arguments
+    /// * `code`: optional individual status code.
+    /// * `details`: list of details message information.
+    pub async fn decline(self, code: Option<i32>, details: Vec<&str>) -> Result<(), Error> {
+        self.send_feedback(ConfirmationResponse::Denied, code, details)
+            .await
+    }
+
+    async fn send_feedback(
+        self,
+        response: ConfirmationResponse,
+        code: Option<i32>,
+        details: Vec<&str>,
+    ) -> Result<(), Error> {
+        let details = details.iter().map(|m| m.to_string()).collect();
+        let confirmation = Confirmation::new(response, code, details);
 
         // get feedback url
         let mut url: Url = self.url.parse()?;
@@ -167,16 +168,21 @@ pub enum ConfirmationResponse {
 #[derive(Debug, Serialize)]
 pub struct Confirmation {
     confirmation: ConfirmationResponse,
-    code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<i32>,
     details: Vec<String>,
 }
 
 impl Confirmation {
-    pub fn new(confirmation: ConfirmationResponse, code: i32) -> Self {
+    pub fn new(
+        confirmation: ConfirmationResponse,
+        code: Option<i32>,
+        details: Vec<String>,
+    ) -> Self {
         Self {
             confirmation,
             code,
-            details: vec![],
+            details,
         }
     }
 }
