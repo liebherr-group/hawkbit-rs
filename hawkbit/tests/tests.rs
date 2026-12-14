@@ -714,6 +714,55 @@ async fn cancel_action() {
 }
 
 #[tokio::test]
+async fn cancel_action_results() {
+    init();
+
+    let server = ServerBuilder::default().build();
+    let (client, target) = add_target(&server, "Target1");
+    target.cancel_action("10");
+
+    let reply = client.poll().await.expect("poll failed");
+    let cancel_action = reply.cancel_action().expect("missing cancel action");
+
+    let mut mock =
+        target.expect_cancel_feedback("10", Execution::Closed, Finished::Success, None, vec![]);
+    cancel_action
+        .send_cancel_success(None, vec![])
+        .await
+        .expect("Failed to send feedback");
+    assert_eq!(mock.calls(), 1);
+    mock.delete();
+
+    let mut mock = target.expect_cancel_feedback(
+        "10",
+        Execution::Closed,
+        Finished::Failure,
+        Some(500),
+        vec!["Failed"],
+    );
+    cancel_action
+        .send_cancel_failure(Some(500), vec!["Failed"])
+        .await
+        .expect("Failed to send feedback");
+    assert_eq!(mock.calls(), 1);
+    mock.delete();
+
+    let mut mock = target.expect_cancel_feedback(
+        "10",
+        Execution::Rejected,
+        Finished::None,
+        None,
+        vec!["Already started"],
+    );
+    cancel_action
+        .send_cancel_rejected(None, vec!["Already started"])
+        .await
+        .expect("Failed to send feedback");
+    assert_eq!(mock.calls(), 1);
+    mock.delete();
+}
+
+#[tokio::test]
 async fn client_authorization() {
     init();
 

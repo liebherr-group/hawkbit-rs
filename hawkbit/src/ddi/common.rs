@@ -46,7 +46,7 @@ pub enum Execution {
 #[serde(rename_all = "lowercase")]
 /// Status of a pending operation
 pub enum Finished {
-    /// Operation suceeded
+    /// Operation succeeded
     Success,
     /// Operation failed
     Failure,

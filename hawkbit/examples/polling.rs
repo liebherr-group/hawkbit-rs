@@ -93,9 +93,7 @@ async fn main() -> Result<()> {
                 )
                 .await?;
 
-            cancel_action
-                .send_feedback(Execution::Closed, Finished::Success, None, vec![])
-                .await?;
+            cancel_action.send_cancel_success(None, vec![]).await?;
 
             println!("Action cancelled");
         }
