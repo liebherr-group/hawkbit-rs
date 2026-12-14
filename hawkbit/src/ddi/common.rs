@@ -1,8 +1,6 @@
 // Copyright 2020, Collabora Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::fmt;
-
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -12,12 +10,12 @@ use crate::ddi::feedback::Feedback;
 
 #[derive(Debug, Deserialize)]
 pub struct Link {
-    href: String,
+    href: Option<String>,
 }
 
-impl fmt::Display for Link {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.href)
+impl Link {
+    pub(crate) fn href(&self) -> Option<&str> {
+        self.href.as_deref()
     }
 }
 

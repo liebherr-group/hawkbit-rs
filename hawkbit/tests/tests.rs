@@ -54,7 +54,10 @@ async fn poll() {
     // Try polling twice
     for i in 0..2 {
         let reply = client.poll().await.expect("poll failed");
-        assert_eq!(reply.polling_sleep().unwrap(), Duration::from_secs(60));
+        assert_eq!(
+            reply.polling_sleep().unwrap(),
+            Some(Duration::from_secs(60))
+        );
         assert!(reply.config_data_request().is_none());
         assert!(reply.update().is_none());
         assert_eq!(target.poll_hits(), i + 1);

@@ -187,8 +187,13 @@ impl<'de> Deserialize<'de> for Links {
                     }
                 }
 
-                let https = download.map(|content| Download { content, md5sum });
-                let http = download_http.map(|content| Download {
+                // links without href are unusable and treated as missing
+                let href = |link: Option<Link>| link.and_then(|l| l.href().map(String::from));
+                let md5sum = href(md5sum);
+                let md5sum_http = href(md5sum_http);
+
+                let https = href(download).map(|content| Download { content, md5sum });
+                let http = href(download_http).map(|content| Download {
                     content,
                     md5sum: md5sum_http,
                 });
@@ -210,8 +215,8 @@ impl<'de> Deserialize<'de> for Links {
 #[derive(Debug)]
 #[allow(dead_code)]
 struct Download {
-    content: Link,
-    md5sum: Option<Link>,
+    content: String,
+    md5sum: Option<String>,
 }
 
 /// Download links a single artifact, at least one of http or https will be
@@ -445,7 +450,7 @@ impl<'a> Artifact<'a> {
             .or(self.artifact.links.http.as_ref())
             .expect("Missing content link in for artifact");
 
-        let resp = self.client.get(download.content.to_string()).send().await?;
+        let resp = self.client.get(&download.content).send().await?;
 
         resp.error_for_status_ref()?;
         Ok(resp)
@@ -462,7 +467,7 @@ impl<'a> Artifact<'a> {
 
         let resp = self
             .client
-            .get(download.content.to_string())
+            .get(&download.content)
             .header(RANGE, format!("bytes={offset}-"))
             .send()
             .await?;
@@ -829,5 +834,33 @@ impl DownloadedArtifact {
     #[cfg(feature = "hash-sha256")]
     pub fn sha256(&self) -> String {
         self.hashes.sha256.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artifact(links: &str) -> serde_json::Result<ArtifactInternal> {
+        serde_json::from_str(&format!(
+            r#"{{"filename": "f", "size": 1, "_links": {}, "hashes": {{"sha1": "a", "md5": "b", "sha256": "c"}}}}"#,
+            links
+        ))
+    }
+
+    #[test]
+    fn artifact_link_without_href() {
+        // links without href are treated as missing
+        assert!(artifact(r#"{"download": {}}"#).is_err());
+        assert!(artifact(r#"{"download": {}, "download-http": {}}"#).is_err());
+
+        let a = artifact(r#"{"download": {}, "download-http": {"href": "http://h/f"}}"#).unwrap();
+        assert!(a.links.https.is_none());
+        assert_eq!(a.links.http.unwrap().content, "http://h/f");
+
+        // a missing md5sum href is ignored
+        let a = artifact(r#"{"download": {"href": "https://h/f"}, "md5sum": {}}"#).unwrap();
+        assert_eq!(a.links.https.as_ref().unwrap().content, "https://h/f");
+        assert!(a.links.https.unwrap().md5sum.is_none());
     }
 }
