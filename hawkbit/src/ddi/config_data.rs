@@ -3,10 +3,12 @@
 
 // Structures used to send config data
 
+use std::collections::HashMap;
+
 use reqwest::Client;
 use serde::Serialize;
 
-use crate::ddi::{Error, Execution, Finished};
+use crate::ddi::Error;
 
 /// A request from the server asking to upload the device configuration.
 #[derive(Debug)]
@@ -22,18 +24,18 @@ impl ConfigRequest {
 
     /// Send the requested device configuration to the server.
     ///
-    /// The configuration is represented as the `data` argument which
-    /// need to be serializable.
-    pub async fn upload<T: Serialize>(
+    /// The configuration is a map of attribute names to values and must contain at least one entry,
+    /// otherwise [`Error::EmptyConfigData`] is returned.
+    pub async fn upload(
         &self,
-        execution: Execution,
-        finished: Finished,
         mode: Option<Mode>,
-        data: T,
-        details: Vec<&str>,
+        data: HashMap<String, String>,
     ) -> Result<(), Error> {
-        let details = details.iter().map(|m| m.to_string()).collect();
-        let data = ConfigData::new(execution, finished, mode, data, details);
+        if data.is_empty() {
+            return Err(Error::EmptyConfigData);
+        }
+
+        let data = ConfigData { mode, data };
         let reply = self.client.put(&self.url).json(&data).send().await?;
 
         reply.error_for_status()?;
@@ -42,22 +44,10 @@ impl ConfigRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ConfigData<T: Serialize> {
-    status: Status,
+struct ConfigData {
+    #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<Mode>,
-    data: T,
-    // skip 'id' as its semantic is unclear and it's left empty in the doc
-}
-#[derive(Debug, Serialize)]
-struct Status {
-    execution: Execution,
-    result: ResultT,
-    details: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ResultT {
-    finished: Finished,
+    data: HashMap<String, String>,
 }
 
 /// Update mode that should be applied when updating target
@@ -71,24 +61,4 @@ pub enum Mode {
     Replace,
     /// Remove
     Remove,
-}
-
-impl<T: Serialize> ConfigData<T> {
-    pub(crate) fn new(
-        execution: Execution,
-        finished: Finished,
-        mode: Option<Mode>,
-        data: T,
-        details: Vec<String>,
-    ) -> Self {
-        Self {
-            data,
-            status: Status {
-                execution,
-                result: ResultT { finished },
-                details,
-            },
-            mode,
-        }
-    }
 }

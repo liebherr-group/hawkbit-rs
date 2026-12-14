@@ -1,11 +1,11 @@
 // Copyright 2020, Collabora Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
 use hawkbit::ddi::{Client, ClientAuthorization, Execution, Finished};
-use serde::Serialize;
 use structopt::StructOpt;
 use tokio::time::sleep;
 
@@ -17,12 +17,6 @@ struct Opt {
     key: String,
     #[structopt(short, long, default_value = "DEFAULT")]
     tenant: String,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ConfigData {
-    #[serde(rename = "HwRevision")]
-    hw_revision: String,
 }
 
 #[tokio::main]
@@ -46,13 +40,9 @@ async fn main() -> Result<()> {
 
         if let Some(request) = reply.config_data_request() {
             println!("Uploading config data");
-            let data = ConfigData {
-                hw_revision: "1.0".to_string(),
-            };
+            let data = HashMap::from([("HwRevision".to_string(), "1.0".to_string())]);
 
-            request
-                .upload(Execution::Closed, Finished::Success, None, data, vec![])
-                .await?;
+            request.upload(None, data).await?;
         }
 
         if let Some(update) = reply.update() {

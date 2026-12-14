@@ -46,6 +46,9 @@ pub enum Error {
     /// Error parsing sleep field from server
     #[error("Failed to parse polling sleep")]
     InvalidSleep,
+    /// Config data without any entry
+    #[error("Config data must contain at least one entry")]
+    EmptyConfigData,
     /// IO error
     #[error("IO error {0}")]
     Io(#[from] std::io::Error),

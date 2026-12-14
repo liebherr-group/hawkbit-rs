@@ -1,6 +1,7 @@
 // Copyright 2020, Collabora Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::prelude::*;
 use std::{path::PathBuf, time::Duration};
@@ -13,7 +14,6 @@ use hawkbit::ddi::{
 };
 use httpmock::Method::GET;
 use httpmock::{Then, When};
-use serde::Serialize;
 use serde_json::json;
 use tempdir::TempDir;
 
@@ -71,14 +71,7 @@ async fn upload_config() {
     let expected_config_data = json!({
         "mode" : "merge",
         "data" : {
-            "awesome" : true,
-        },
-        "status" : {
-            "result" : {
-            "finished" : "success"
-            },
-            "execution" : "closed",
-            "details" : [ "Some stuffs" ]
+            "awesome" : "true",
         }
     });
     target.request_config(expected_config_data);
@@ -89,21 +82,19 @@ async fn upload_config() {
         .expect("missing config data request");
     assert!(reply.update().is_none());
 
-    #[derive(Serialize)]
-    struct Config {
-        awesome: bool,
-    }
+    // data must not be empty
+    assert!(matches!(
+        config_data_req
+            .upload(Some(Mode::Merge), HashMap::new())
+            .await,
+        Err(Error::EmptyConfigData)
+    ));
+    assert_eq!(target.config_data_hits(), 0);
 
-    let config = Config { awesome: true };
+    let config = HashMap::from([("awesome".to_string(), "true".to_string())]);
 
     config_data_req
-        .upload(
-            Execution::Closed,
-            Finished::Success,
-            Some(Mode::Merge),
-            config,
-            vec!["Some stuffs"],
-        )
+        .upload(Some(Mode::Merge), config)
         .await
         .expect("upload config failed");
 
@@ -502,14 +493,7 @@ async fn config_then_deploy() {
     let expected_config_data = json!({
         "mode" : "merge",
         "data" : {
-            "awesome" : true,
-        },
-        "status" : {
-            "result" : {
-            "finished" : "success"
-            },
-            "execution" : "closed",
-            "details" : [ "Some stuffs" ]
+            "awesome" : "true",
         }
     });
     target.request_config(expected_config_data);
