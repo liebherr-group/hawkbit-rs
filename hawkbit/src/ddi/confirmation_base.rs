@@ -4,7 +4,7 @@
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 
-use crate::ddi::client::Error;
+use crate::ddi::client::{check_status, Error};
 use crate::ddi::deployment_base::{ActionHistory, Chunk, Deployment, MaintenanceWindow, Type};
 
 #[derive(Debug)]
@@ -66,14 +66,14 @@ impl ConfirmationRequest {
             .json(&confirmation)
             .send()
             .await?;
-        reply.error_for_status_ref()?;
+        check_status(reply).await?;
         Ok(())
     }
 
     /// Fetch the details of the update to be confirmed
     pub async fn update_info(&self) -> Result<ConfirmationInfo, Error> {
         let reply = self.client.get(&self.url).send().await?;
-        reply.error_for_status_ref()?;
+        let reply = check_status(reply).await?;
 
         let reply: Reply = reply.json().await?;
         Ok(ConfirmationInfo {

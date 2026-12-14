@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::ddi::client::Error;
+use crate::ddi::client::{check_status, Error};
 use crate::ddi::feedback::Feedback;
 
 #[derive(Debug, Deserialize)]
@@ -86,7 +86,7 @@ pub(crate) async fn send_feedback_internal(
     let feedback = Feedback::new(execution, finished, progress, code, details);
 
     let reply = client.post(url.to_string()).json(&feedback).send().await?;
-    reply.error_for_status()?;
+    check_status(reply).await?;
 
     Ok(())
 }

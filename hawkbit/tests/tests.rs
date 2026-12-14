@@ -891,3 +891,204 @@ async fn certificate() {
     // this returns an error, as the mock server does not use https
     client1.poll().await.unwrap_err();
 }
+
+fn raw_client(server: &httpmock::MockServer) -> Client {
+    Client::new(
+        &server.base_url(),
+        "DEFAULT",
+        "Target1",
+        hawkbit::ddi::ClientAuthorization::None,
+        None,
+        None,
+        None,
+    )
+    .expect("DDI creation failed")
+}
+
+fn server_error(err: Error) -> hawkbit::ddi::ServerError {
+    match err {
+        Error::Server(e) => *e,
+        other => panic!("expected a server error, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn server_error_details() {
+    init();
+
+    let server = httpmock::MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(GET).path("/DEFAULT/controller/v1/Target1");
+        then.status(404)
+            .header("Content-Type", "application/json")
+            .json_body(json!({
+                "exceptionClass": "org.eclipse.hawkbit.repository.exception.EntityNotFoundException",
+                "errorCode": "hawkbit.server.error.repo.entitiyNotFound",
+                "message": "Target with given ID Target1 not found.",
+                "info": {"type": "Target"}
+            }));
+    });
+
+    let err = raw_client(&server)
+        .poll()
+        .await
+        .expect_err("poll should fail");
+    assert_eq!(mock.calls(), 1);
+
+    let message = err.to_string();
+    assert!(message.contains("404"), "{}", message);
+    assert!(
+        message.contains("Target with given ID Target1 not found."),
+        "{}",
+        message
+    );
+    assert!(
+        message.contains("hawkbit.server.error.repo.entitiyNotFound"),
+        "{}",
+        message
+    );
+
+    let e = server_error(err);
+    assert_eq!(e.status().as_u16(), 404);
+    assert_eq!(e.retry_after(), None);
+    let info = e.info().expect("missing error details");
+    assert_eq!(
+        info.exception_class(),
+        Some("org.eclipse.hawkbit.repository.exception.EntityNotFoundException")
+    );
+    assert_eq!(
+        info.error_code(),
+        Some("hawkbit.server.error.repo.entitiyNotFound")
+    );
+    assert_eq!(
+        info.message(),
+        Some("Target with given ID Target1 not found.")
+    );
+    assert_eq!(info.info().unwrap()["type"], "Target");
+}
+
+#[tokio::test]
+async fn server_error_without_details() {
+    init();
+
+    let server = httpmock::MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/DEFAULT/controller/v1/Target1");
+        then.status(500).body("boom");
+    });
+
+    let err = raw_client(&server)
+        .poll()
+        .await
+        .expect_err("poll should fail");
+    assert_eq!(
+        err.to_string(),
+        "Server replied with 500 Internal Server Error: boom"
+    );
+
+    let e = server_error(err);
+    assert_eq!(e.status().as_u16(), 500);
+    assert!(e.info().is_none());
+    assert_eq!(e.body(), "boom");
+}
+
+#[tokio::test]
+async fn too_many_requests() {
+    init();
+
+    let server = httpmock::MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/DEFAULT/controller/v1/Target1");
+        then.status(429).header("Retry-After", "2");
+    });
+
+    let e = server_error(
+        raw_client(&server)
+            .poll()
+            .await
+            .expect_err("poll should fail"),
+    );
+    assert_eq!(e.status().as_u16(), 429);
+    assert_eq!(e.retry_after(), Some(Duration::from_secs(2)));
+}
+
+#[tokio::test]
+async fn resume_not_satisfiable() {
+    init();
+
+    let server = httpmock::MockServer::start();
+    let controller = "/DEFAULT/controller/v1/Target1";
+    let deployment_url = server.url(format!("{}/deploymentBase/10", controller));
+    server.mock(|when, then| {
+        when.method(GET).path(controller);
+        then.status(200).json_body(json!({
+            "config": {"polling": {"sleep": "00:01:00"}},
+            "_links": {"deploymentBase": {"href": deployment_url}}
+        }));
+    });
+    let download_url = server.url("/download/test.txt");
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("{}/deploymentBase/10", controller));
+        then.status(200).json_body(json!({
+            "id": "10",
+            "deployment": {
+                "download": "forced",
+                "update": "forced",
+                "chunks": [{
+                    "part": "os",
+                    "name": "chunk",
+                    "version": "1",
+                    "artifacts": [{
+                        "filename": "test.txt",
+                        "size": 11,
+                        "_links": {"download": {"href": download_url}}
+                    }]
+                }]
+            }
+        }));
+    });
+    // The part file is larger than the artifact
+    let mut range = server.mock(|when, then| {
+        when.method(GET)
+            .path("/download/test.txt")
+            .header("Range", "bytes=5-");
+        then.status(416);
+    });
+    let mut full = server.mock(|when, then| {
+        when.method(GET)
+            .path("/download/test.txt")
+            .header_missing("Range");
+        then.status(200).body("hello world");
+    });
+
+    let client = raw_client(&server);
+    let reply = client.poll().await.expect("poll failed");
+    let update = reply.update().expect("missing update");
+    let update = update.fetch().await.expect("failed to fetch update info");
+
+    let out_dir = TempDir::new("test-hawkbitrs").expect("Failed to create temp dir");
+    let mut part = out_dir.path().to_path_buf();
+    part.push("chunk");
+    part.push("test.txt.part");
+    tokio::fs::create_dir_all(part.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&part, b"HELLO").await.unwrap();
+
+    let artifacts = update
+        .download(out_dir.path())
+        .await
+        .expect("Failed to download update");
+    assert_eq!(range.calls(), 1);
+    assert_eq!(full.calls(), 1);
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(
+        tokio::fs::read_to_string(artifacts[0].file())
+            .await
+            .unwrap(),
+        "hello world"
+    );
+    range.delete();
+    full.delete();
+}

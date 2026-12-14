@@ -20,7 +20,7 @@ use tokio::{
     io::AsyncWriteExt,
 };
 
-use crate::ddi::client::Error;
+use crate::ddi::client::{check_status, Error};
 use crate::ddi::common::{send_feedback_internal, Execution, Finished, Link, Progress};
 
 /// Get the file size from metadata in a platform independent way
@@ -54,7 +54,7 @@ impl UpdatePreFetch {
     /// Retrieve details about the update.
     pub async fn fetch(self) -> Result<Update, Error> {
         let reply = self.client.get(&self.url).send().await?;
-        reply.error_for_status_ref()?;
+        let reply = check_status(reply).await?;
 
         let reply = reply.json::<Reply>().await?;
         Ok(Update::new(self.client, reply, self.url))
@@ -489,8 +489,7 @@ impl<'a> Artifact<'a> {
 
         let resp = self.client.get(&download.content).send().await?;
 
-        resp.error_for_status_ref()?;
-        Ok(resp)
+        check_status(resp).await
     }
 
     async fn download_response_range(&'a self, offset: u64) -> Result<Response, Error> {
@@ -503,8 +502,7 @@ impl<'a> Artifact<'a> {
             .send()
             .await?;
 
-        resp.error_for_status_ref()?;
-        Ok(resp)
+        check_status(resp).await
     }
 
     /// Download the artifact file to the directory defined in `dir`.
@@ -549,7 +547,16 @@ impl<'a> Artifact<'a> {
         let mut resp = if tokio::fs::try_exists(&file_name_part).await? {
             // try to resume the download
             let metadata = tokio::fs::metadata(&file_name_part).await?;
-            self.download_response_range(file_size(&metadata)).await?
+            match self.download_response_range(file_size(&metadata)).await {
+                // The part file does not fit the artifact anymore (e.g. it is already as large
+                // as the artifact), start over. The part file is truncated below.
+                Err(Error::Server(e))
+                    if e.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE =>
+                {
+                    self.download_response().await?
+                }
+                resp => resp?,
+            }
         } else {
             self.download_response().await?
         };

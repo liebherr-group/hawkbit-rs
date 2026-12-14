@@ -1,9 +1,13 @@
 // Copyright 2020, Collabora Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashMap;
 use std::convert::TryInto;
+use std::fmt;
 
-use reqwest::Identity;
+use reqwest::header::RETRY_AFTER;
+use reqwest::{Identity, Response, StatusCode};
+use serde::Deserialize;
 use std::fs::File;
 use std::io::Read;
 use std::time::Duration;
@@ -43,6 +47,9 @@ pub enum Error {
     /// HTTP error
     #[error(transparent)]
     ReqwestError(#[from] reqwest::Error),
+    /// The server replied with an error status
+    #[error("{0}")]
+    Server(Box<ServerError>),
     /// Error parsing sleep field from server
     #[error("Failed to parse polling sleep")]
     InvalidSleep,
@@ -167,10 +174,132 @@ impl Client {
 
     /// Poll the server for updates
     pub async fn poll(&self) -> Result<poll::Reply, Error> {
-        let reply = self.client.get(self.base_url.clone()).send().await?;
-        reply.error_for_status_ref()?;
+        let reply = check_status(self.client.get(self.base_url.clone()).send().await?).await?;
 
         let reply = reply.json::<poll::ReplyInternal>().await?;
         Ok(poll::Reply::new(reply, self.client.clone()))
     }
+}
+
+/// Error details sent by the server, see `ExceptionInfo` in the DDI API.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExceptionInfo {
+    #[serde(rename = "exceptionClass")]
+    exception_class: Option<String>,
+    #[serde(rename = "errorCode")]
+    error_code: Option<String>,
+    message: Option<String>,
+    info: Option<HashMap<String, serde_json::Value>>,
+}
+
+impl ExceptionInfo {
+    /// The class of the exception on the server.
+    pub fn exception_class(&self) -> Option<&str> {
+        self.exception_class.as_deref()
+    }
+
+    /// The hawkBit error code, such as `hawkbit.server.error.repo.entitiyNotFound`.
+    pub fn error_code(&self) -> Option<&str> {
+        self.error_code.as_deref()
+    }
+
+    /// The error message.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Additional information about the error.
+    pub fn info(&self) -> Option<&HashMap<String, serde_json::Value>> {
+        self.info.as_ref()
+    }
+}
+
+/// An error status (4xx or 5xx) replied by the server.
+///
+/// A `429 Too Many Requests` is reported the same way, so that callers can implement a retry
+/// policy, see [`ServerError::retry_after`].
+#[derive(Debug, Clone)]
+pub struct ServerError {
+    status: StatusCode,
+    info: Option<ExceptionInfo>,
+    body: String,
+    retry_after: Option<Duration>,
+}
+
+impl ServerError {
+    /// The HTTP status code of the reply.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The error details, if the server sent a JSON body in the `ExceptionInfo` format.
+    pub fn info(&self) -> Option<&ExceptionInfo> {
+        self.info.as_ref()
+    }
+
+    /// The raw body of the reply (limited to the first 64 KiB).
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    /// The delay requested by the server in the `Retry-After` header (in seconds), if any.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+    }
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Server replied with {}", self.status)?;
+
+        let message = self.info.as_ref().and_then(|i| i.message());
+        match (message, self.body.trim()) {
+            (Some(message), _) => write!(f, ": {}", message)?,
+            (None, body) if !body.is_empty() => {
+                write!(f, ": {}", body.chars().take(200).collect::<String>())?
+            }
+            _ => (),
+        }
+
+        if let Some(code) = self.info.as_ref().and_then(|i| i.error_code()) {
+            write!(f, " ({})", code)?;
+        }
+        Ok(())
+    }
+}
+
+const MAX_ERROR_BODY: usize = 64 * 1024;
+
+/// Turn error statuses into [`Error::Server`], keeping the details sent by the server.
+pub(crate) async fn check_status(mut reply: Response) -> Result<Response, Error> {
+    let status = reply.status();
+    if !status.is_client_error() && !status.is_server_error() {
+        return Ok(reply);
+    }
+
+    let retry_after = reply
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs);
+
+    // Best effort, the status is the important part
+    let mut body = Vec::new();
+    while body.len() < MAX_ERROR_BODY {
+        match reply.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_ERROR_BODY - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+            _ => break,
+        }
+    }
+
+    Err(Error::Server(Box::new(ServerError {
+        status,
+        info: serde_json::from_slice(&body).ok(),
+        body: String::from_utf8_lossy(&body).into_owned(),
+        retry_after,
+    })))
 }
