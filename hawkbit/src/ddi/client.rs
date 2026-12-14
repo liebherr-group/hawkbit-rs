@@ -14,13 +14,14 @@ use std::time::Duration;
 use thiserror::Error;
 use url::Url;
 
+use crate::ddi::http::{decode, decode_error_body, ContentType, Http};
 use crate::ddi::poll;
 
 /// [Direct Device Integration](https://www.eclipse.org/hawkbit/apis/ddi_api/) client.
 #[derive(Debug, Clone)]
 pub struct Client {
     base_url: Url,
-    client: reqwest::Client,
+    client: Http,
 }
 
 /// The method of Authorization for the client and the secret authentification token.
@@ -50,6 +51,10 @@ pub enum Error {
     /// The server replied with an error status
     #[error("{0}")]
     Server(Box<ServerError>),
+    /// Error encoding or decoding CBOR
+    #[cfg(feature = "cbor")]
+    #[error("CBOR error: {0}")]
+    Cbor(String),
     /// Error parsing sleep field from server
     #[error("Failed to parse polling sleep")]
     InvalidSleep,
@@ -83,6 +88,8 @@ impl Client {
     /// * `server_cert`: optional path to the server's certificate file
     /// * `client_cert`: optional path to the client's certificate file
     /// * `timeout`: optional timeout duration for the client
+    /// * `content_type`: the encoding of the requests and of the replies asked from the server
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         url: &str,
         tenant: &str,
@@ -91,6 +98,7 @@ impl Client {
         server_cert: Option<&str>,
         client_cert: Option<&str>,
         timeout: Option<Duration>,
+        content_type: ContentType,
     ) -> Result<Self, Error> {
         let mut client_builder = reqwest::Client::builder();
 
@@ -124,7 +132,14 @@ impl Client {
                 .read_timeout(timeout);
         }
 
-        Self::new_from_client_builder(url, tenant, controller_id, authorization, client_builder)
+        Self::new_from_client_builder(
+            url,
+            tenant,
+            controller_id,
+            authorization,
+            client_builder,
+            content_type,
+        )
     }
 
     /// Create a new DDI client from a pre-configured `reqwest::ClientBuilder`.
@@ -135,12 +150,14 @@ impl Client {
     /// * `controller_id`: the id of the controller
     /// * `authorization`: the authorization method and secret authentification token of the controller
     /// * `client_builder`: a pre-configured `reqwest::ClientBuilder` instance
+    /// * `content_type`: the encoding of the requests and of the replies asked from the server
     pub fn new_from_client_builder(
         url: &str,
         tenant: &str,
         controller_id: &str,
         authorization: ClientAuthorization,
         client_builder: reqwest::ClientBuilder,
+        content_type: ContentType,
     ) -> Result<Self, Error> {
         let host: Url = url.parse()?;
         let path = format!("{}/controller/v1/{}", tenant, controller_id);
@@ -169,14 +186,17 @@ impl Client {
             .default_headers(headers)
             .connection_verbose(true)
             .build()?;
-        Ok(Self { base_url, client })
+        Ok(Self {
+            base_url,
+            client: Http::new(client, content_type),
+        })
     }
 
     /// Poll the server for updates
     pub async fn poll(&self) -> Result<poll::Reply, Error> {
         let reply = check_status(self.client.get(self.base_url.clone()).send().await?).await?;
 
-        let reply = reply.json::<poll::ReplyInternal>().await?;
+        let reply = decode::<poll::ReplyInternal>(reply).await?;
         Ok(poll::Reply::new(reply, self.client.clone()))
     }
 }
@@ -237,7 +257,7 @@ impl ServerError {
         self.info.as_ref()
     }
 
-    /// The raw body of the reply (limited to the first 64 KiB).
+    /// The raw body of the reply (limited to the first 64 KiB), empty if it is not valid UTF-8 text.
     pub fn body(&self) -> &str {
         &self.body
     }
@@ -284,6 +304,8 @@ pub(crate) async fn check_status(mut reply: Response) -> Result<Response, Error>
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(Duration::from_secs);
 
+    let headers = reply.headers().clone();
+
     // Best effort, the status is the important part
     let mut body = Vec::new();
     while body.len() < MAX_ERROR_BODY {
@@ -298,8 +320,8 @@ pub(crate) async fn check_status(mut reply: Response) -> Result<Response, Error>
 
     Err(Error::Server(Box::new(ServerError {
         status,
-        info: serde_json::from_slice(&body).ok(),
-        body: String::from_utf8_lossy(&body).into_owned(),
+        info: decode_error_body(&headers, &body),
+        body: String::from_utf8(body).unwrap_or_default(),
         retry_after,
     })))
 }

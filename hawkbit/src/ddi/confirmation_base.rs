@@ -1,23 +1,24 @@
 // Copyright 2025, Liebherr Digital Development Center GmbH.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use reqwest::{Client, Url};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::ddi::client::{check_status, Error};
 use crate::ddi::deployment_base::{ActionHistory, Chunk, Deployment, MaintenanceWindow, Type};
+use crate::ddi::http::{decode, Http};
 
 #[derive(Debug)]
 /// A pending confirmation whose details have not been retrieved yet.
 ///
 /// Call [`ConfirmationRequest::update_info()`] to retrieve the details from server.
 pub struct ConfirmationRequest {
-    client: Client,
+    client: Http,
     url: String,
 }
 
 impl ConfirmationRequest {
-    pub(crate) fn new(client: Client, url: String) -> Self {
+    pub(crate) fn new(client: Http, url: String) -> Self {
         Self { client, url }
     }
 
@@ -62,8 +63,7 @@ impl ConfirmationRequest {
 
         let reply = self
             .client
-            .post(url.to_string())
-            .json(&confirmation)
+            .post(url.to_string(), &confirmation)?
             .send()
             .await?;
         check_status(reply).await?;
@@ -75,7 +75,7 @@ impl ConfirmationRequest {
         let reply = self.client.get(&self.url).send().await?;
         let reply = check_status(reply).await?;
 
-        let reply: Reply = reply.json().await?;
+        let reply: Reply = decode(reply).await?;
         Ok(ConfirmationInfo {
             reply,
             client: self.client.clone(),
@@ -111,7 +111,7 @@ impl ConfirmationRequest {
 /// The downloaded details of a confirmation request.
 #[derive(Debug)]
 pub struct ConfirmationInfo {
-    client: Client,
+    client: Http,
     reply: Reply,
 }
 
@@ -220,7 +220,7 @@ mod tests {
 
     fn info(body: &str) -> ConfirmationInfo {
         ConfirmationInfo {
-            client: Client::new(),
+            client: Http::default(),
             reply: serde_json::from_str(body).unwrap(),
         }
     }

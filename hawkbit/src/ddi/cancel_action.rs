@@ -3,11 +3,11 @@
 
 // Cancelled operation
 
-use reqwest::Client;
 use serde::Deserialize;
 
 use crate::ddi::client::{check_status, Error};
 use crate::ddi::common::{send_feedback_internal, Execution, Finished};
+use crate::ddi::http::{decode, Http};
 
 /// A request from the server to cancel an update.
 ///
@@ -20,12 +20,12 @@ use crate::ddi::common::{send_feedback_internal, Execution, Finished};
 /// Use [`CancelAction::send_feedback`] to send a custom result.
 #[derive(Debug)]
 pub struct CancelAction {
-    client: Client,
+    client: Http,
     url: String,
 }
 
 impl CancelAction {
-    pub(crate) fn new(client: Client, url: String) -> Self {
+    pub(crate) fn new(client: Http, url: String) -> Self {
         Self { client, url }
     }
 
@@ -34,7 +34,7 @@ impl CancelAction {
         let reply = self.client.get(&self.url).send().await?;
         let reply = check_status(reply).await?;
 
-        Ok(reply.json::<CancelInfo>().await?)
+        decode::<CancelInfo>(reply).await
     }
 
     /// Report that the action was cancelled successfully, closing the cancel action.

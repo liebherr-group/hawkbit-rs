@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
-use hawkbit::ddi::{Client, ClientAuthorization, Execution, Finished};
+use hawkbit::ddi::{Client, ClientAuthorization, ContentType, Execution, Finished};
 use structopt::StructOpt;
 use tokio::time::sleep;
 
@@ -32,6 +32,7 @@ async fn main() -> Result<()> {
         None,
         None,
         None,
+        ContentType::Json,
     )?;
 
     loop {

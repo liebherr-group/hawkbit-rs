@@ -19,6 +19,10 @@
 //! to interact with the server.
 //!
 //! Check the the hawbit crate for actual tests using this mock server.
+//!
+//! Like the real server, the mock negotiates the encoding of each request: replies are encoded
+//! as CBOR if the client asks for it with an `Accept: application/cbor` header and as JSON
+//! otherwise, and request bodies are decoded according to their `Content-Type` (JSON or CBOR).
 
 // FIXME: set link to hawbit/tests/tests.rs once we have the final public repo
 
@@ -29,6 +33,7 @@ use std::{
 };
 
 use httpmock::HttpMockRequest;
+use httpmock::HttpMockResponse;
 use httpmock::{
     Method::{GET, POST, PUT},
     Mock, MockExt, MockServer,
@@ -43,8 +48,103 @@ use hawkbit::ddi::{
 /// An action feedback has a timestamp (its value depends on the time of the test) and no `id`,
 /// which is not part of the DDI schema.
 fn has_timestamp_and_no_id(request: &HttpMockRequest) -> bool {
-    let body: Value = serde_json::from_slice(request.body_ref()).unwrap_or(Value::Null);
+    let body = request_body(request).unwrap_or(Value::Null);
     body["timestamp"].is_u64() && body.get("id").is_none()
+}
+
+fn header(request: &HttpMockRequest, name: &str) -> Option<String> {
+    let value = request
+        .headers()
+        .get(name)?
+        .to_str()
+        .ok()?
+        .to_ascii_lowercase();
+    Some(value)
+}
+
+/// Decode the body of a request according to its `Content-Type`.
+fn request_body(request: &HttpMockRequest) -> Option<Value> {
+    let content_type = header(request, "content-type")?;
+    if content_type.contains("cbor") {
+        ciborium::from_reader(request.body_ref()).ok()
+    } else if content_type.contains("json") {
+        serde_json::from_slice(request.body_ref()).ok()
+    } else {
+        None
+    }
+}
+
+/// The real server encodes the `_links` object of CBOR documents as a `links` list of links
+/// having a `rel` field.
+fn cbor_links(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| match (key.as_str(), value) {
+                    ("_links", Value::Object(links)) => {
+                        let links = links.iter().map(|(rel, link)| {
+                            let mut link = cbor_links(link);
+                            if let Value::Object(fields) = &mut link {
+                                fields.insert("rel".to_string(), json!(rel));
+                            }
+                            link
+                        });
+                        ("links".to_string(), Value::Array(links.collect()))
+                    }
+                    _ => (key.clone(), cbor_links(value)),
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(cbor_links).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Reply with `body` encoded as asked by the `Accept` header of the request.
+fn negotiated(request: &HttpMockRequest, body: &Value) -> HttpMockResponse {
+    let wants_cbor = header(request, "accept").is_some_and(|v| v.contains("application/cbor"));
+    let (content_type, body) = if wants_cbor {
+        let mut buf = Vec::new();
+        if let Err(e) = ciborium::into_writer(&cbor_links(body), &mut buf) {
+            return HttpMockResponse::builder()
+                .status(500)
+                .body(format!("failed to encode CBOR: {}", e))
+                .build();
+        }
+        ("application/cbor", buf)
+    } else {
+        ("application/json", body.to_string().into_bytes())
+    };
+
+    HttpMockResponse::builder()
+        .status(200)
+        .header("Content-Type", content_type)
+        .body(body)
+        .build()
+}
+
+/// Whether `actual` contains everything of `expected`, objects may have additional fields.
+fn includes(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => expected
+            .iter()
+            .all(|(k, v)| actual.get(k).is_some_and(|a| includes(a, v))),
+        (Value::Array(actual), Value::Array(expected)) => {
+            actual.len() == expected.len()
+                && actual.iter().zip(expected).all(|(a, e)| includes(a, e))
+        }
+        _ => actual == expected,
+    }
+}
+
+/// Match requests whose body, JSON or CBOR, is `expected`.
+fn body_equals(expected: Value) -> impl Fn(&HttpMockRequest) -> bool + Send + Sync + 'static {
+    move |request| request_body(request).is_some_and(|body| body == expected)
+}
+
+/// Match requests whose body, JSON or CBOR, includes `expected`.
+fn body_includes(expected: Value) -> impl Fn(&HttpMockRequest) -> bool + Send + Sync + 'static {
+    move |request| request_body(request).is_some_and(|body| includes(&body, &expected))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -222,9 +322,7 @@ impl Target {
                 }
             };
 
-            then.status(200)
-                .header("Content-Type", "application/json")
-                .json_body(response);
+            then.respond_with(move |request| negotiated(request, &response));
         });
 
         mock.id()
@@ -278,8 +376,7 @@ impl Target {
             let when = when
                 .method(PUT)
                 .path(format!("/DEFAULT/controller/v1/{}/configData", self.name))
-                .header("Content-Type", "application/json")
-                .json_body(expected_config_data);
+                .is_true(body_equals(expected_config_data));
 
             match &self.client_auth {
                 ClientAuthorization::None => { /* do not require Authorization header */ }
@@ -363,9 +460,7 @@ impl Target {
                     }
                 };
 
-                then.status(200)
-                    .header("Content-Type", "application/json")
-                    .json_body(response);
+                then.respond_with(move |request| negotiated(request, &response));
             });
 
             self.deployment.replace(None);
@@ -399,9 +494,7 @@ impl Target {
                     }
                 };
 
-                then.status(200)
-                    .header("Content-Type", "application/json")
-                    .json_body(response);
+                then.respond_with(move |request| negotiated(request, &response));
             });
 
             // Serve the artifacts
@@ -511,8 +604,7 @@ impl Target {
                     "/{}/controller/v1/{}/deploymentBase/{}/feedback",
                     self.tenant, self.name, deployment_id
                 ))
-                .header("Content-Type", "application/json")
-                .json_body_includes(expected.to_string())
+                .is_true(body_includes(expected))
                 .is_true(has_timestamp_and_no_id);
 
             match &self.client_auth {
@@ -579,8 +671,7 @@ impl Target {
                     "/{}/controller/v1/{}/confirmationBase/{}/feedback",
                     self.tenant, self.name, deployment_id
                 ))
-                .header("Content-Type", "application/json")
-                .json_body(expected);
+                .is_true(body_equals(expected));
 
             match &self.client_auth {
                 ClientAuthorization::None => { /* do not require Authorization header */ }
@@ -641,9 +732,7 @@ impl Target {
                 }
             };
 
-            then.status(200)
-                .header("Content-Type", "application/json")
-                .json_body(response);
+            then.respond_with(move |request| negotiated(request, &response));
         });
 
         self.cancel_action.replace(Some(PendingAction {
@@ -710,8 +799,7 @@ impl Target {
                     "/{}/controller/v1/{}/cancelAction/{}/feedback",
                     self.tenant, self.name, cancel_id
                 ))
-                .header("Content-Type", "application/json")
-                .json_body_includes(expected.to_string())
+                .is_true(body_includes(expected))
                 .is_true(has_timestamp_and_no_id);
 
             match &self.client_auth {

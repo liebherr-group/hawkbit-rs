@@ -20,6 +20,7 @@ mod config_data;
 mod confirmation_base;
 mod deployment_base;
 mod feedback;
+mod http;
 mod poll;
 
 pub use cancel_action::{CancelAction, CancelInfo};
@@ -33,4 +34,5 @@ pub use deployment_base::{
     ActionHistory, Artifact, Chunk, DownloadedArtifact, MaintenanceWindow, Type, Update,
     UpdatePreFetch,
 };
+pub use http::ContentType;
 pub use poll::Reply;

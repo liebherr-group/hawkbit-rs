@@ -5,21 +5,22 @@
 
 use std::time::Duration;
 
-use reqwest::Client;
 use serde::Deserialize;
 
 use crate::ddi::cancel_action::CancelAction;
 use crate::ddi::client::Error;
-use crate::ddi::common::Link;
+use crate::ddi::common::LinkRepr;
 use crate::ddi::config_data::ConfigRequest;
 use crate::ddi::confirmation_base::ConfirmationRequest;
 use crate::ddi::deployment_base::UpdatePreFetch;
+use crate::ddi::http::Http;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ReplyInternal {
     config: Option<Config>,
-    #[serde(rename = "_links")]
-    links: Option<Links>,
+    // `links` is how hawkBit names the links of CBOR replies, see `LinkRepr`
+    #[serde(rename = "_links", alias = "links")]
+    links: Option<LinkRepr>,
 }
 #[derive(Debug, Deserialize)]
 pub struct Config {
@@ -29,34 +30,21 @@ pub struct Config {
 pub struct Polling {
     sleep: Option<String>,
 }
-#[derive(Debug, Deserialize)]
-pub struct Links {
-    #[serde(rename = "configData")]
-    config_data: Option<Link>,
-    #[serde(rename = "deploymentBase")]
-    deployment_base: Option<Link>,
-    #[serde(rename = "confirmationBase")]
-    confirmation_base: Option<Link>,
-    #[serde(rename = "cancelAction")]
-    cancel_action: Option<Link>,
-}
-
-impl Links {
-    fn href(link: &Option<Link>) -> Option<String> {
-        link.as_ref()?.href().map(String::from)
-    }
-}
 
 /// Polling reply from the server
 #[derive(Debug)]
 pub struct Reply {
     reply: ReplyInternal,
-    client: Client,
+    client: Http,
 }
 
 impl Reply {
-    pub(crate) fn new(reply: ReplyInternal, client: Client) -> Self {
+    pub(crate) fn new(reply: ReplyInternal, client: Http) -> Self {
         Self { reply, client }
+    }
+
+    fn link(&self, name: &str) -> Option<String> {
+        self.reply.links.as_ref()?.href(name).map(String::from)
     }
 
     /// Suggested sleeping time between two polling requests to the server, if the server provided one.
@@ -69,27 +57,26 @@ impl Reply {
 
     /// Returns pending configuration data request from the server, if any.
     pub fn config_data_request(&self) -> Option<ConfigRequest> {
-        let links = self.reply.links.as_ref()?;
-        Links::href(&links.config_data).map(|l| ConfigRequest::new(self.client.clone(), l))
+        self.link("configData")
+            .map(|l| ConfigRequest::new(self.client.clone(), l))
     }
 
     /// Returns pending update to deploy, if any.
     pub fn update(&self) -> Option<UpdatePreFetch> {
-        let links = self.reply.links.as_ref()?;
-        Links::href(&links.deployment_base).map(|l| UpdatePreFetch::new(self.client.clone(), l))
+        self.link("deploymentBase")
+            .map(|l| UpdatePreFetch::new(self.client.clone(), l))
     }
 
     /// Returns pending confirmations, if any.
     pub fn confirmation_base(&self) -> Option<ConfirmationRequest> {
-        let links = self.reply.links.as_ref()?;
-        Links::href(&links.confirmation_base)
+        self.link("confirmationBase")
             .map(|l| ConfirmationRequest::new(self.client.clone(), l))
     }
 
     /// Returns pending cancel action, if any.
     pub fn cancel_action(&self) -> Option<CancelAction> {
-        let links = self.reply.links.as_ref()?;
-        Links::href(&links.cancel_action).map(|l| CancelAction::new(self.client.clone(), l))
+        self.link("cancelAction")
+            .map(|l| CancelAction::new(self.client.clone(), l))
     }
 }
 
@@ -189,12 +176,30 @@ mod tests {
             "cancelAction": {"href": "http://h/cancelAction/1"}
         }}"#;
         let internal: ReplyInternal = serde_json::from_str(body).unwrap();
-        let reply = Reply::new(internal, Client::new());
+        let reply = Reply::new(internal, Http::default());
         assert!(reply.config_data_request().is_none());
         assert!(reply.update().is_none());
         assert!(reply.confirmation_base().is_none());
         // a link with href is still returned
         assert!(reply.cancel_action().is_some());
+    }
+
+    #[test]
+    fn links_as_list() {
+        // hawkBit encodes the links of CBOR documents as a list
+        let body = r#"{"links": [
+            {"rel": "configData", "href": "http://h/configData"},
+            {"rel": "deploymentBase"},
+            {"href": "http://h/no-rel"},
+            {"rel": "cancelAction", "href": "http://h/cancelAction/1"}
+        ]}"#;
+        let internal: ReplyInternal = serde_json::from_str(body).unwrap();
+        let reply = Reply::new(internal, Http::default());
+        assert!(reply.config_data_request().is_some());
+        assert!(reply.cancel_action().is_some());
+        // no href
+        assert!(reply.update().is_none());
+        assert!(reply.confirmation_base().is_none());
     }
 
     #[test]
@@ -207,7 +212,7 @@ mod tests {
             r#"{"_links": {"deploymentBase": {}}}"#,
         ] {
             let internal: ReplyInternal = serde_json::from_str(body).unwrap();
-            let reply = Reply::new(internal, Client::new());
+            let reply = Reply::new(internal, Http::default());
             assert_eq!(reply.polling_sleep().unwrap(), None);
             assert!(reply.config_data_request().is_none());
             assert!(reply.update().is_none());

@@ -15,6 +15,5 @@ All paths are relative to `/{tenant}/controller/v1/{controllerId}`.
 
 ## Unsupported parameters and behaviour
 
-- `actionHistory` query parameter on deploymentBase, confirmationBase and installedBase. The history in the reply is parsed but not exposed.
+- `actionHistory` query parameter on deploymentBase, confirmationBase and installedBase. The history in the reply is exposed (`Update::action_history()`, `ConfirmationInfo::action_history()`), but the parameter to request it cannot be set, so servers do not send it.
 - ETag-based conditional polling on `GET /{controllerId}`.
-- CBOR (`application/cbor`) request and response bodies; only JSON is used.
