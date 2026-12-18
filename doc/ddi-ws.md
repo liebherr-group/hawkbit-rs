@@ -108,6 +108,7 @@ Acknowledgements are carried by heartbeat messages, not by separate acks.
 - `ping.ack` is the highest server `seq` the device has processed. It is informational (delivery tracking) and the server never retransmits because of it.
 - After sending a terminal feedback (`closed`, `canceled`, `rejected`), the device SHOULD send a `ping` immediately.
 - Devices MAY coalesce buffered intermediate feedback (`result.finished = none`) for the same action and `execution`. Terminal feedback MUST be kept.
+- Other buffered messages MUST NOT be dropped. A device that cannot buffer a new message MUST report that to its application instead of dropping an older one.
 
 ## 5. Messages
 
@@ -117,7 +118,7 @@ Bodies use the DDI schemas, except that `_links` are removed from action-level o
 
 | `type` | `body` schema | Meaning |
 | --- | --- | --- |
-| `config` | `ddi:DdiConfig` plus `stream.heartbeat` (seconds) | Polling and heartbeat parameters. Sent first on every connection, and again whenever they change. |
+| `config` | `ddi:DdiConfig` plus `stream.heartbeat` (seconds) and optionally `stream.maxUploadSize` (bytes, section 5.2) | Polling, heartbeat and upload parameters. Sent first on every connection, and again whenever they change. |
 | `confirmationBase` | `ddi:DdiConfirmationBaseAction` | An action waits for confirmation. Contains the same chunks as `deploymentBase`. |
 | `deploymentBase` | `ddi:DdiDeploymentBase` | An action to download and install. |
 | `cancelAction` | `ddi:DdiCancel` | Request to stop the action `stopId`. |
@@ -135,6 +136,7 @@ Bodies use the DDI schemas, except that `_links` are removed from action-level o
 | `cancelFeedback` | `ddi:DdiActionFeedback` | `action` (the cancel action id) | Answer to a `cancelAction`. |
 | `configData` | `ddi:DdiConfigData` | `ref` (if answering a request) | Attributes, with `mode` of `merge`, `replace` or `remove`. May be sent unsolicited. |
 | `installedBase` | `ddi:DdiAssignedVersion` | none | Report an offline-installed version. |
+| `feedbackUpload` | `{ "fileName": string, "contentType": string, "data": binary, "offset"?: uint }` | `action` | Attach a file to an action, see [ddi-feedbackUpload.md](ddi-feedbackUpload.md). `offset` (bytes, default 0) is the position of `data` in the file: 0 replaces the file, a larger value appends. `data` is a base64 string (RFC 4648, standard alphabet, padded) in `ddi-ws.v1+json` and a byte string in `ddi-ws.v1+cbor`. Only if the server advertised `stream.maxUploadSize`. |
 | `autoConfirm` | `{ "active": bool, "initiator"?: string, "remark"?: string }` | none | Activate or deactivate auto-confirmation (the REST `activateAutoConfirm` and `deactivateAutoConfirm`). |
 | `ping` | none (envelope `ack`) | none | Heartbeat. |
 
@@ -145,9 +147,11 @@ Bodies use the DDI schemas, except that `_links` are removed from action-level o
 ### 6.1 Heartbeat and liveness
 
 - The device sends `ping` every `stream.heartbeat` seconds (default 30), counted from the last message sent.
-- If no `pong` arrives within 2 intervals, the device closes the socket and reconnects.
-- If the server receives no frame for 2 intervals, it closes with `4008`.
+- If no `pong` arrives within 2 intervals after the `ping` was completely written, the device closes the socket and reconnects.
+- While the device writes a frame, it closes the socket and reconnects if the socket accepts no data for 2 intervals.
+- If the server receives no data for 2 intervals, it closes with `4008`. Data of a partially received frame counts. The server SHOULD bound the time to receive a single message, so that a slow sender cannot keep a connection open indefinitely.
 - The server updates the controller's last-seen time on every received frame.
+- A large frame delays everything behind it, including `ping`. Devices SHOULD therefore send larger files in several messages (see `feedbackUpload`) and queue other messages between them.
 
 ### 6.2 Initial state push
 
@@ -189,11 +193,14 @@ The server answers a rejected device message with `error`, `ref` being the devic
 
 | `code` | Cause | Device action |
 | --- | --- | --- |
-| 400 | Malformed body or unknown type | Log, do not retry. |
+| 400 | Malformed body, unknown type, or invalid `feedbackUpload` (file name) | Log, do not retry. |
 | 403 | Not permitted | Log, do not retry. |
 | 404 | Unknown action | Drop the action. |
 | 405 | Action cannot be canceled | Continue the action. |
+| 409 | `feedbackUpload` offset does not match the size of the file | Log. Remove the remaining buffered messages of the file, or start over with offset 0. |
 | 410 | Action no longer active | Stop and discard the action. |
+| 413 | `feedbackUpload` too large, or the per-action file count or total size is exceeded | Log. Remove the remaining buffered messages of the file. |
+| 415 | `feedbackUpload` content type not allowed | Log, do not retry unchanged. |
 | 429 | Rate limited | Slow down. |
 
 Internal errors are not reported with `error`. The server closes the connection with `1011` and does not advance `ack`, so the device replays.
@@ -278,6 +285,28 @@ If the action cannot be canceled, the device answers with `execution: rejected`.
 (WS) S -> D  {"type":"autoConfirm","seq":6,"body":{"active":true,"initiator":"dev-01","remark":"unattended device","activatedAt":1789000500000}}
 ```
 
+### 9.4 Feedback upload
+
+```text
+(WS) S -> D  {"type":"config","seq":1,"body":{"polling":{"sleep":"00:05:00"},"stream":{"heartbeat":30,"maxUploadSize":262144}}}
+
+--- update.log has 300000 bytes and is sent in two messages ---
+(WS) D -> S  {"type":"feedbackUpload","seq":9,"action":"42","body":{
+               "fileName":"update.log","contentType":"text/plain","data":"MjAyNi0xMi0xMVQxMDoxNTowMlo..."}}              (262144 bytes, offset 0)
+(WS) D -> S  {"type":"feedbackUpload","seq":10,"action":"42","body":{
+               "fileName":"update.log","contentType":"text/plain","offset":262144,"data":"aW5zdGFsbGVyOiB2ZXJpZnk..."}}   (37856 bytes)
+
+--- result.json fits into one message ---
+(WS) D -> S  {"type":"feedbackUpload","seq":11,"action":"42","body":{
+               "fileName":"result.json","contentType":"application/json","data":"eyJleGl0IjoxNywic3RlcCI6InZlcmlmeSJ9"}}
+
+(WS) D -> S  {"type":"feedback","seq":12,"action":"42","body":{
+               "status":{"execution":"closed","result":{"finished":"failure"},"details":["see update.log, result.json"]},
+               "timestamp":1789000300000}}
+```
+
+The files are stored before the action is closed, because all messages are applied in `seq` order. If the server rejects a message, for example with `{"type":"error","seq":7,"ref":9,"body":{"code":413,"message":"file too large"}}`, the file stays as it was. The second message then fails with `409`, and the feedback is not affected.
+
 ## 10. REST to WebSocket mapping
 
 | DDI REST | Over the stream |
@@ -285,6 +314,7 @@ If the action cannot be canceled, the device answers with `execution: rejected`.
 | `GET /{controllerId}` | Unchanged. Adds `_links.stream`. Also pushed as `config`. |
 | `GET deploymentBase/{id}` | Server push `deploymentBase` |
 | `POST deploymentBase/{id}/feedback` | `feedback` |
+| `PUT deploymentBase/{id}/feedback/{fileName}` | `feedbackUpload` (device) |
 | `GET confirmationBase/{id}` | Server push `confirmationBase` |
 | `POST confirmationBase/{id}/feedback` | `confirmationFeedback` |
 | `GET confirmationBase` | Server push `autoConfirm` |

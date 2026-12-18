@@ -1,12 +1,14 @@
 // Copyright 2026, Liebherr Digital Development Center GmbH.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Transport for the `ddi-ws.v1+json` protocol, see doc/ddi-ws.md
+// Transport for the `ddi-ws.v1` protocol, see doc/ddi-ws.md
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+#[cfg(feature = "ddi-ext")]
+use bytes::Bytes;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,10 +24,61 @@ use crate::ddi::cancel_action::CancelAction;
 use crate::ddi::config_data::ConfigRequest;
 use crate::ddi::confirmation_base::ConfirmationRequest;
 use crate::ddi::deployment_base::UpdatePreFetch;
-use crate::ddi::transport::Transport;
+use crate::ddi::transport::{ContentType, Transport};
 
-const SUBPROTOCOL: &str = "ddi-ws.v1+json";
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
+
+/// Encoding of the envelopes, selected with the subprotocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Json,
+    #[cfg(feature = "cbor")]
+    Cbor,
+}
+
+impl Encoding {
+    fn subprotocol(self) -> &'static str {
+        match self {
+            Encoding::Json => "ddi-ws.v1+json",
+            #[cfg(feature = "cbor")]
+            Encoding::Cbor => "ddi-ws.v1+cbor",
+        }
+    }
+
+    /// The encodings to offer to the server, the preferred one first.
+    fn offer(content_type: ContentType) -> &'static [Encoding] {
+        match content_type {
+            ContentType::Json => &[Encoding::Json],
+            #[cfg(feature = "cbor")]
+            ContentType::Cbor => &[Encoding::Cbor, Encoding::Json],
+        }
+    }
+
+    fn encode(self, envelope: &Envelope<Outgoing>) -> Result<Message, WebsocketError> {
+        match self {
+            Encoding::Json => Ok(Message::Text(serde_json::to_string(envelope)?.into())),
+            #[cfg(feature = "cbor")]
+            Encoding::Cbor => {
+                let mut buf = Vec::new();
+                ciborium::into_writer(envelope, &mut buf)
+                    .map_err(|e| WebsocketError::Cbor(e.to_string()))?;
+                Ok(Message::Binary(buf.into()))
+            }
+        }
+    }
+
+    /// `None` for a frame without envelope, such as a WebSocket ping.
+    fn decode(self, frame: &Message) -> Result<Option<Envelope<Value>>, WebsocketError> {
+        match (self, frame) {
+            (Encoding::Json, Message::Text(text)) => Ok(Some(serde_json::from_str(text.as_str())?)),
+            #[cfg(feature = "cbor")]
+            (Encoding::Cbor, Message::Binary(data)) => ciborium::from_reader(&data[..])
+                .map(Some)
+                .map_err(|e| WebsocketError::Cbor(e.to_string())),
+            _ => Ok(None),
+        }
+    }
+}
 
 /// Errors of the WebSocket stream
 #[non_exhaustive]
@@ -37,6 +90,10 @@ pub enum WebsocketError {
     /// Invalid JSON in a WebSocket message
     #[error("Invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// Invalid CBOR in a WebSocket message
+    #[cfg(feature = "cbor")]
+    #[error("Invalid CBOR: {0}")]
+    Cbor(String),
     /// The server violated the WebSocket protocol
     #[error("WebSocket protocol error: {0}")]
     Protocol(String),
@@ -46,6 +103,10 @@ pub enum WebsocketError {
     /// The WebSocket stream was closed, with the close code if the server sent one
     #[error("The stream was closed (code {0:?})")]
     StreamClosed(Option<u16>),
+    /// The server did not announce support for file uploads over the stream
+    #[cfg(feature = "ddi-ext")]
+    #[error("The server does not accept file uploads over the stream")]
+    UploadNotSupported,
 }
 
 impl From<WsError> for WebsocketError {
@@ -90,8 +151,10 @@ impl ServerEvent {
             // unknown to us (to be ignored per protocol) or not expected from a server
             MessageType::Config
             | MessageType::Pong
+            | MessageType::Error
             | MessageType::Ping
             | MessageType::Feedback
+            | MessageType::FeedbackUpload
             | MessageType::CancelFeedback
             | MessageType::ConfirmationFeedback
             | MessageType::Unknown => return None,
@@ -148,9 +211,12 @@ pub(crate) enum MessageType {
     CancelAction,
     // both directions: the request for the attributes and their upload
     ConfigData,
+    // rejection of a message of the device
+    Error,
     // device to server
     Ping,
     Feedback,
+    FeedbackUpload,
     CancelFeedback,
     ConfirmationFeedback,
     #[serde(other)]
@@ -158,7 +224,7 @@ pub(crate) enum MessageType {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Envelope {
+struct Envelope<Body> {
     #[serde(rename = "type")]
     kind: MessageType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,7 +236,18 @@ struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    body: Option<Value>,
+    body: Option<Body>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+enum Outgoing {
+    Json(Value),
+    // The serialization of the upload body depends on the wire encoding (Cbor
+    // or Json), so it has to be deferred until it is actually sent. All other
+    // messages can be serialized immediately as a JSON value.
+    #[cfg(feature = "ddi-ext")]
+    Upload(UploadBody),
 }
 
 /// Cloneable handle to the device-to-server message queue of a client.
@@ -183,9 +260,12 @@ pub(crate) struct SharedStore(Arc<Mutex<Store>>);
 #[derive(Debug)]
 struct Store {
     next_seq: u64,
-    buffer: VecDeque<Envelope>,
+    buffer: VecDeque<Envelope<Outgoing>>,
     // the current connection, if any
-    tx: Option<mpsc::UnboundedSender<Envelope>>,
+    tx: Option<mpsc::UnboundedSender<Envelope<Outgoing>>>,
+    // announced by the server in its `config` message
+    #[cfg(feature = "ddi-ext")]
+    max_upload_size: Option<u64>,
 }
 
 impl SharedStore {
@@ -194,6 +274,8 @@ impl SharedStore {
             next_seq: 1,
             buffer: VecDeque::new(),
             tx: None,
+            #[cfg(feature = "ddi-ext")]
+            max_upload_size: None,
         })))
     }
 
@@ -213,7 +295,7 @@ impl SharedStore {
         answering: Option<&ServerMessage>,
         body: &T,
     ) -> Result<(), WebsocketError> {
-        let body = serde_json::to_value(body)?;
+        let body = Outgoing::Json(serde_json::to_value(body)?);
 
         let mut store = self.lock();
         let seq = store.next_seq;
@@ -253,6 +335,130 @@ impl SharedStore {
     }
 }
 
+#[cfg(feature = "ddi-ext")]
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UploadBody {
+    file_name: String,
+    content_type: String,
+    #[serde(with = "serialize_upload_data")]
+    data: Bytes,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<usize>,
+}
+
+#[cfg(feature = "ddi-ext")]
+mod serialize_upload_data {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use bytes::Bytes;
+    use serde::{self, Serializer};
+
+    pub fn serialize<S>(data: &Bytes, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        if serializer.is_human_readable() {
+            let encoded = STANDARD.encode(data);
+            serializer.serialize_str(&encoded)
+        } else {
+            serializer.serialize_bytes(data)
+        }
+    }
+}
+
+#[cfg(feature = "ddi-ext")]
+impl SharedStore {
+    /// Queue a file for the server, split into messages of at most the size announced by the server.
+    pub(crate) fn upload(
+        &self,
+        action: &str,
+        file_name: &str,
+        content_type: &str,
+        mut data: Bytes,
+    ) -> Result<(), WebsocketError> {
+        let chunk_size = self
+            .lock()
+            .max_upload_size
+            .ok_or(WebsocketError::UploadNotSupported)?;
+        let chunk_size = chunk_size.clamp(1, usize::MAX as u64) as usize;
+
+        let mut chunks = Vec::new();
+        while !data.is_empty() {
+            let len = data.len().min(chunk_size);
+            chunks.push(data.split_to(len));
+        }
+        // If the file is empty, we still need to send one empty chunk.
+        if chunks.is_empty() {
+            chunks.push(Bytes::new());
+        }
+        let mut offset = 0;
+        for part in chunks {
+            let len = part.len();
+            let body = Outgoing::Upload(UploadBody {
+                file_name: file_name.to_string(),
+                content_type: content_type.to_string(),
+                data: part,
+                offset: (offset > 0).then_some(offset),
+            });
+
+            // Queue a feedback upload for the server, whichever connection is
+            // current. We cannot use the normal send() method, because the
+            // serialization of the upload body needs to be deferred until the
+            // Encoding is known (base64 for JSON or byte array for CBOR).
+            let mut store = self.lock();
+            let seq = store.next_seq;
+            store.next_seq += 1;
+            let envelope = Envelope {
+                kind: MessageType::FeedbackUpload,
+                seq: Some(seq),
+                ack: None,
+                reference: None,
+                action: Some(action.to_string()),
+                body: Some(body),
+            };
+            store.buffer.push_back(envelope.clone());
+
+            if let Some(tx) = &store.tx {
+                // A failure means the connection is gone, the buffered message will be replayed.
+                let _ = tx.send(envelope);
+            }
+
+            offset += len;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "ddi-ext")]
+impl Store {
+    /// The server rejected the upload message with this `seq`: the later messages of the same file
+    /// would only be rejected as well, so they are not resent.
+    fn drop_rejected_upload(&mut self, rejected: u64) {
+        let file = |e: &Envelope<Outgoing>| {
+            (
+                e.action.clone(),
+                e.body.as_ref().and_then(|b| match b {
+                    Outgoing::Upload(upload) => Some(upload.file_name.clone()),
+                    _ => None,
+                }),
+            )
+        };
+        let Some(key) = self
+            .buffer
+            .iter()
+            .find(|e| e.seq == Some(rejected) && e.kind == MessageType::FeedbackUpload)
+            .map(file)
+        else {
+            return;
+        };
+        self.buffer.retain(|e| {
+            !(e.kind == MessageType::FeedbackUpload
+                && e.seq.is_some_and(|s| s > rejected)
+                && file(e) == key)
+        });
+    }
+}
+
 /// The WebSocket state of a client, shared by its clones.
 #[derive(Debug)]
 pub(crate) struct WsState {
@@ -286,6 +492,7 @@ impl Session {
         headers: &HeaderMap,
         epoch: &str,
         store: SharedStore,
+        content_type: ContentType,
     ) -> Result<Self, WebsocketError> {
         let mut url: Url = url
             .parse()
@@ -298,12 +505,20 @@ impl Session {
         url.set_scheme(&scheme)
             .map_err(|_| WebsocketError::Protocol(format!("invalid stream scheme {scheme}")))?;
 
+        let offer = Encoding::offer(content_type);
+        let subprotocols = offer
+            .iter()
+            .map(|e| e.subprotocol())
+            .collect::<Vec<_>>()
+            .join(", ");
+
         let mut request = url.as_str().into_client_request()?;
         let request_headers = request.headers_mut();
         request_headers.extend(headers.clone());
         request_headers.insert(
             "Sec-WebSocket-Protocol",
-            HeaderValue::from_static(SUBPROTOCOL),
+            HeaderValue::from_str(&subprotocols)
+                .map_err(|e| WebsocketError::Protocol(e.to_string()))?,
         );
         request_headers.insert(
             "DDI-Epoch",
@@ -316,23 +531,27 @@ impl Session {
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|v| v.to_str().ok());
-        if negotiated != Some(SUBPROTOCOL) {
+        let Some(encoding) = offer
+            .iter()
+            .copied()
+            .find(|e| Some(e.subprotocol()) == negotiated)
+        else {
             return Err(WebsocketError::Protocol(format!(
-                "server did not select the {SUBPROTOCOL} subprotocol"
+                "server did not select one of the subprotocols {subprotocols}"
             )));
-        }
+        };
 
         let (tx, commands) = mpsc::unbounded_channel();
         let (events_tx, events) = mpsc::unbounded_channel();
         // We take the current buffer as a replay snapshot that is sent once the
         // connection is established and set the new tx channel. This needs to
         // be atomic, otherwise messages could be lost or sent twice.
-        let replay: Vec<Envelope> = {
+        let replay: Vec<Envelope<Outgoing>> = {
             let mut guard = store.lock();
             guard.tx = Some(tx);
             guard.buffer.iter().cloned().collect()
         };
-        tokio::spawn(run(socket, store, commands, events_tx, replay));
+        tokio::spawn(run(socket, store, commands, events_tx, replay, encoding));
 
         Ok(Self { events })
     }
@@ -349,13 +568,23 @@ impl Session {
 async fn run<S>(
     mut socket: S,
     store: SharedStore,
-    mut commands: mpsc::UnboundedReceiver<Envelope>,
+    mut commands: mpsc::UnboundedReceiver<Envelope<Outgoing>>,
     events: mpsc::UnboundedSender<Result<ServerMessage, WebsocketError>>,
-    replay: Vec<Envelope>,
+    replay: Vec<Envelope<Outgoing>>,
+    encoding: Encoding,
 ) where
     S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
-    if let Err(e) = drive(&mut socket, &store, &mut commands, &events, &replay).await {
+    if let Err(e) = drive(
+        &mut socket,
+        &store,
+        &mut commands,
+        &events,
+        &replay,
+        encoding,
+    )
+    .await
+    {
         let _ = events.send(Err(e));
     }
     let _ = socket.close().await;
@@ -367,12 +596,15 @@ fn new_ticker(heartbeat: Duration) -> Interval {
     ticker
 }
 
-async fn send_envelope<S>(socket: &mut S, envelope: &Envelope) -> Result<(), WebsocketError>
+async fn send_envelope<S>(
+    socket: &mut S,
+    envelope: &Envelope<Outgoing>,
+    encoding: Encoding,
+) -> Result<(), WebsocketError>
 where
     S: Sink<Message, Error = WsError> + Unpin,
 {
-    let text = serde_json::to_string(envelope)?;
-    socket.send(Message::Text(text.into())).await?;
+    socket.send(encoding.encode(envelope)?).await?;
     Ok(())
 }
 
@@ -380,15 +612,16 @@ where
 async fn drive<S>(
     socket: &mut S,
     store: &SharedStore,
-    commands: &mut mpsc::UnboundedReceiver<Envelope>,
+    commands: &mut mpsc::UnboundedReceiver<Envelope<Outgoing>>,
     events: &mpsc::UnboundedSender<Result<ServerMessage, WebsocketError>>,
-    replay: &[Envelope],
+    replay: &[Envelope<Outgoing>],
+    encoding: Encoding,
 ) -> Result<(), WebsocketError>
 where
     S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
     for envelope in replay {
-        send_envelope(socket, envelope).await?;
+        send_envelope(socket, envelope, encoding).await?;
     }
 
     let mut heartbeat = DEFAULT_HEARTBEAT;
@@ -405,8 +638,13 @@ where
                     return Err(WebsocketError::StreamClosed(None));
                 };
                 match frame? {
-                    Message::Text(text) => {
-                        let envelope: Envelope = serde_json::from_str(text.as_str())?;
+                    Message::Close(frame) => {
+                        return Err(WebsocketError::StreamClosed(frame.map(|f| u16::from(f.code))));
+                    }
+                    frame => {
+                        let Some(envelope) = encoding.decode(&frame)? else {
+                            continue;
+                        };
 
                         // Remove all buffered messages with a sequence
                         // number up to the acknowledged one.
@@ -416,6 +654,14 @@ where
 
                         match envelope.kind {
                             MessageType::Config => {
+                                #[cfg(feature = "ddi-ext")]
+                                {
+                                    store.lock().max_upload_size = envelope
+                                        .body
+                                        .as_ref()
+                                        .and_then(|b| b.pointer("/stream/maxUploadSize"))
+                                        .and_then(Value::as_u64);
+                                }
                                 let new = envelope
                                     .body
                                     .as_ref()
@@ -430,6 +676,12 @@ where
                             }
                             MessageType::Pong => {
                                 last_pong = Instant::now();
+                            }
+                            MessageType::Error => {
+                                #[cfg(feature = "ddi-ext")]
+                                if let Some(rejected) = envelope.reference {
+                                    store.lock().drop_rejected_upload(rejected);
+                                }
                             }
                             kind => {
                                 let message = ServerMessage {
@@ -446,15 +698,11 @@ where
                             processed = processed.max(seq);
                         }
                     }
-                    Message::Close(frame) => {
-                        return Err(WebsocketError::StreamClosed(frame.map(|f| u16::from(f.code))));
-                    }
-                    _ => {}
                 }
             }
             command = commands.recv() => {
                 if let Some(envelope) = command {
-                    send_envelope(socket, &envelope).await?;
+                    send_envelope(socket, &envelope, encoding).await?;
                 } else {
                     return Ok(());
                 };
@@ -474,7 +722,7 @@ where
                     action: None,
                     body: None,
                 };
-                send_envelope(socket, &ping).await?;
+                send_envelope(socket, &ping, encoding).await?;
             }
         }
     }
@@ -488,7 +736,7 @@ mod tests {
     #[test]
     fn envelope_roundtrip() {
         let text = r#"{"type":"configData","seq":4,"body":null,"unknown":1}"#;
-        let envelope: Envelope = serde_json::from_str(text).unwrap();
+        let envelope: Envelope<Value> = serde_json::from_str(text).unwrap();
         assert_eq!(envelope.kind, MessageType::ConfigData);
         assert_eq!(envelope.seq, Some(4));
         assert!(envelope.body.is_none());
@@ -509,9 +757,79 @@ mod tests {
 
     #[test]
     fn unknown_type_is_parsed() {
-        let envelope: Envelope =
+        let envelope: Envelope<Value> =
             serde_json::from_str(r#"{"type":"somethingNew","seq":1}"#).unwrap();
         assert_eq!(envelope.kind, MessageType::Unknown);
+    }
+
+    #[cfg(feature = "cbor")]
+    #[test]
+    fn cbor_envelope_roundtrip() {
+        let envelope = Envelope {
+            kind: MessageType::Feedback,
+            seq: Some(2),
+            ack: None,
+            reference: Some(3),
+            action: Some("42".to_string()),
+            body: Some(Outgoing::Json(
+                json!({"a": [1, "x", null], "b": {"c": true}}),
+            )),
+        };
+
+        let frame = Encoding::Cbor.encode(&envelope).unwrap();
+        assert!(matches!(frame, Message::Binary(_)));
+        let decoded = Encoding::Cbor.decode(&frame).unwrap().unwrap();
+
+        assert_eq!(decoded.kind, MessageType::Feedback);
+        assert_eq!(decoded.seq, Some(2));
+        assert_eq!(decoded.reference, Some(3));
+        assert_eq!(decoded.action.as_deref(), Some("42"));
+        assert_eq!(
+            decoded.body,
+            Some(json!({"a": [1, "x", null], "b": {"c": true}}))
+        );
+
+        // a text frame is no CBOR envelope
+        assert!(Encoding::Cbor
+            .decode(&Message::Text("{}".into()))
+            .unwrap()
+            .is_none());
+    }
+
+    #[cfg(all(feature = "cbor", feature = "ddi-ext"))]
+    #[test]
+    fn cbor_upload_data_is_a_byte_string() {
+        let store = SharedStore::new();
+        store.lock().max_upload_size = Some(4);
+        store
+            .upload(
+                "1",
+                "a.bin",
+                "application/octet-stream",
+                Bytes::from(&[0xff, 0, 1][..]),
+            )
+            .unwrap();
+        let envelope = store.lock().buffer[0].clone();
+
+        let Message::Binary(data) = Encoding::Cbor.encode(&envelope).unwrap() else {
+            panic!("expected a binary frame");
+        };
+        let value: ciborium::Value = ciborium::from_reader(&data[..]).unwrap();
+        let body = value
+            .as_map()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.as_text() == Some("body"))
+            .unwrap()
+            .1
+            .as_map()
+            .unwrap();
+        let data = &body
+            .iter()
+            .find(|(k, _)| k.as_text() == Some("data"))
+            .unwrap()
+            .1;
+        assert_eq!(data.as_bytes(), Some(&vec![0xff, 0, 1]));
     }
 
     #[test]
@@ -575,5 +893,85 @@ mod tests {
             .send(MessageType::Feedback, Some("1"), None, &json!({}))
             .unwrap();
         assert_eq!(store.lock().buffer.len(), 1);
+    }
+
+    #[cfg(feature = "ddi-ext")]
+    fn offsets(store: &SharedStore) -> Vec<Option<u64>> {
+        let buffer = store.lock().buffer.clone();
+        buffer
+            .iter()
+            .map(|e| {
+                e.body.as_ref().and_then(|b| match b {
+                    Outgoing::Json(v) => v.get("offset").and_then(Value::as_u64),
+                    Outgoing::Upload(u) => u.offset.map(|o| o as u64),
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "ddi-ext")]
+    #[test]
+    fn upload_is_split_by_the_announced_size() {
+        let store = SharedStore::new();
+        assert!(matches!(
+            store.upload("1", "a.log", "text/plain", Bytes::from_static(b"x")),
+            Err(WebsocketError::UploadNotSupported)
+        ));
+
+        store.lock().max_upload_size = Some(4);
+        store
+            .upload(
+                "1",
+                "a.log",
+                "text/plain",
+                Bytes::from_static(b"0123456789"),
+            )
+            .unwrap();
+
+        assert_eq!(offsets(&store), vec![None, Some(4), Some(8)]);
+        let buffer = store.lock().buffer.clone();
+        assert_eq!(buffer[0].action.as_deref(), Some("1"));
+        if let Outgoing::Upload(last) = buffer[2].body.as_ref().unwrap() {
+            assert_eq!(last.file_name, "a.log");
+            assert_eq!(last.content_type, "text/plain");
+            assert_eq!(last.data, Bytes::from_static(b"89"));
+        } else {
+            panic!("Expected Outgoing::Upload");
+        }
+    }
+
+    #[cfg(feature = "ddi-ext")]
+    #[test]
+    fn empty_upload_is_one_message() {
+        let store = SharedStore::new();
+        store.lock().max_upload_size = Some(4);
+        store
+            .upload("1", "a.log", "text/plain", Bytes::from_static(b""))
+            .unwrap();
+        assert_eq!(offsets(&store), vec![None]);
+    }
+
+    #[cfg(feature = "ddi-ext")]
+    #[test]
+    fn rejected_upload_drops_its_later_messages() {
+        let store = SharedStore::new();
+        store.lock().max_upload_size = Some(1);
+        // seq 1 and 2
+        store
+            .upload("1", "a.log", "text/plain", Bytes::from_static(b"ab"))
+            .unwrap();
+        // seq 3 and 4
+        store
+            .upload("1", "b.log", "text/plain", Bytes::from_static(b"cd"))
+            .unwrap();
+        // seq 5
+        store
+            .send(MessageType::Feedback, Some("1"), None, &json!({}))
+            .unwrap();
+
+        store.lock().drop_rejected_upload(1);
+
+        let seqs: Vec<_> = store.lock().buffer.iter().filter_map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 3, 4, 5]);
     }
 }

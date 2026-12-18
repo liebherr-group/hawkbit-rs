@@ -10,6 +10,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{IntoUrl, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use url::Url;
 
 use crate::ddi::client::Error;
 #[cfg(feature = "websocket")]
@@ -41,23 +42,40 @@ pub(crate) struct Transport {
     content_type: ContentType,
     #[cfg(feature = "websocket")]
     ws: std::sync::Arc<WsState>,
+    base_url: Url,
 }
 
 #[cfg(test)]
 impl Default for Transport {
     fn default() -> Self {
-        Self::new(reqwest::Client::new(), ContentType::default())
+        Self::new(
+            reqwest::Client::new(),
+            ContentType::default(),
+            Url::parse("http://localhost/DEFAULT/controller/v1/Target1").unwrap(),
+        )
     }
 }
 
 impl Transport {
-    pub(crate) fn new(client: reqwest::Client, content_type: ContentType) -> Self {
+    pub(crate) fn new(client: reqwest::Client, content_type: ContentType, base_url: Url) -> Self {
         Self {
             client,
             content_type,
             #[cfg(feature = "websocket")]
             ws: std::sync::Arc::new(WsState::new(HeaderMap::new())),
+            base_url,
         }
+    }
+
+    /// The URL of the controller.
+    pub(crate) fn base_url(&self) -> &Url {
+        &self.base_url
+    }
+
+    /// The encoding of the requests, which the stream follows.
+    #[cfg(feature = "websocket")]
+    pub(crate) fn content_type(&self) -> ContentType {
+        self.content_type
     }
 
     /// Set the default headers of the HTTP client, used to open the WebSocket stream.
@@ -90,6 +108,20 @@ impl Transport {
     /// A GET request for an artifact, which is not a DDI document.
     pub(crate) fn download(&self, url: impl IntoUrl) -> RequestBuilder {
         self.client.get(url)
+    }
+
+    /// A PUT request with a raw file as body.
+    #[cfg(feature = "ddi-ext")]
+    pub(crate) fn upload(
+        &self,
+        url: impl IntoUrl,
+        content_type: &str,
+        data: bytes::Bytes,
+    ) -> RequestBuilder {
+        self.client
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(data)
     }
 
     /// A PUT request with a DDI document as body.

@@ -23,7 +23,6 @@ use crate::ddi::websocket::{ServerEvent, Session, WebsocketError};
 /// [Direct Device Integration](https://www.eclipse.org/hawkbit/apis/ddi_api/) client.
 #[derive(Debug, Clone)]
 pub struct Client {
-    base_url: Url,
     client: Transport,
 }
 
@@ -82,6 +81,10 @@ pub enum Error {
     #[cfg(feature = "websocket")]
     #[error(transparent)]
     Websocket(#[from] WebsocketError),
+    /// The name of a file to upload is empty or contains path separators or control characters
+    #[cfg(feature = "ddi-ext")]
+    #[error("Invalid file name")]
+    InvalidFileName,
 }
 
 impl Client {
@@ -121,7 +124,13 @@ impl Client {
 
     /// Poll the server for updates
     pub async fn poll(&self) -> Result<poll::Reply, Error> {
-        let reply = check_status(self.client.get(self.base_url.clone()).send().await?).await?;
+        let reply = check_status(
+            self.client
+                .get(self.client.base_url().clone())
+                .send()
+                .await?,
+        )
+        .await?;
 
         let reply = decode::<poll::ReplyInternal>(reply).await?;
         Ok(poll::Reply::new(reply, self.client.clone()))
@@ -148,7 +157,14 @@ impl Client {
                 .await?
                 .stream_url()
                 .ok_or(WebsocketError::NoStream)?;
-            let session = Session::connect(&url, &ws.headers, &ws.epoch, ws.store.clone()).await?;
+            let session = Session::connect(
+                &url,
+                &ws.headers,
+                &ws.epoch,
+                ws.store.clone(),
+                self.client.content_type(),
+            )
+            .await?;
             *guard = Some(session);
         }
 
@@ -328,13 +344,10 @@ impl ClientBuilder {
             .default_headers(headers)
             .connection_verbose(true)
             .build()?;
-        let transport = Transport::new(client, content_type);
+        let transport = Transport::new(client, content_type, base_url);
         #[cfg(feature = "websocket")]
         let transport = transport.with_ws_headers(ws_headers);
-        Ok(Client {
-            base_url,
-            client: transport,
-        })
+        Ok(Client { client: transport })
     }
 }
 

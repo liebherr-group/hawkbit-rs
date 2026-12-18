@@ -28,9 +28,10 @@ bytes = "1.0"
 ciborium = { version = "0.2", optional = true }
 tokio-tungstenite = { version = "0.30", optional = true, features = ["connect", "rustls-tls-native-roots"] }
 rand = { version = "0.10", optional = true }
+base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
-hawkbit_mock = { path = "../hawkbit_mock/", features = ["websocket"] }
+hawkbit_mock = { path = "../hawkbit_mock/", features = ["ddi-ext"] }
 structopt = "0.3"
 anyhow = "1.0"
 log = "0.4"
@@ -45,7 +46,9 @@ hash-digest= ["dep:digest", "dep:strum"]
 hash-md5 = ["dep:md-5", "hash-digest"]
 hash-sha1 = ["dep:sha-1", "hash-digest"]
 hash-sha256 = ["dep:sha2", "hash-digest"]
-websocket = ["dep:tokio-tungstenite", "dep:rand", "tokio/sync", "tokio/rt", "tokio/macros"]
+websocket = ["dep:tokio-tungstenite", "dep:rand", "tokio/sync", "tokio/rt", "tokio/macros", "dep:base64"]
+# All extensions of the DDI protocol: the WebSocket stream (doc/ddi-ws.md) and the feedback upload (doc/ddi-feedbackUpload.md)
+ddi-ext = ["websocket"]
 
 [[example]]
 name = "websocket"

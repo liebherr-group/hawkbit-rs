@@ -346,6 +346,61 @@ impl Update {
         self.send(execution, finished, None, code, details).await
     }
 
+    /// Upload a file, such as an installer log, to the action (DDI feedback upload extension).
+    ///
+    /// A repeated upload with the same `file_name` replaces the earlier one. Uploads are
+    /// diagnostic data: a failure should not fail the update. The files are best sent before
+    /// the terminal feedback.
+    ///
+    /// For an update received over the stream, the file goes over the stream: in as many messages
+    /// as the maximum size announced by the server requires, buffered and resent like feedback.
+    /// The result of the server is not reported, and it fails with
+    /// [`WebsocketError::UploadNotSupported`](crate::ddi::WebsocketError::UploadNotSupported)
+    /// if the server did not announce support for uploads. For an update from polling it is an
+    /// HTTP request, whose failure is reported.
+    ///
+    /// # Arguments
+    /// * `file_name`: plain file name without path separators.
+    /// * `content_type`: media type of the file, such as `text/plain`.
+    /// * `data`: the whole content of the file.
+    #[cfg(feature = "ddi-ext")]
+    pub async fn upload_file(
+        &self,
+        file_name: &str,
+        content_type: &str,
+        data: impl Into<Bytes>,
+    ) -> Result<(), Error> {
+        if file_name.is_empty()
+            || file_name
+                .chars()
+                .any(|c| c == '/' || c == '\\' || c.is_control())
+        {
+            return Err(Error::InvalidFileName);
+        }
+        let data: Bytes = data.into();
+
+        match &self.inner {
+            UpdateInner::Rest { url } => {
+                let mut url: url::Url = url.parse()?;
+                url.path_segments_mut()
+                    .map_err(|_| url::ParseError::SetHostOnCannotBeABaseUrl)?
+                    .push("feedback")
+                    .push(file_name);
+                url.set_query(None);
+
+                let reply = self.client.upload(url, content_type, data).send().await?;
+                check_status(reply).await?;
+                Ok(())
+            }
+            UpdateInner::Ws => {
+                self.client
+                    .store()
+                    .upload(&self.info.id, file_name, content_type, data)?;
+                Ok(())
+            }
+        }
+    }
+
     async fn send(
         &self,
         execution: Execution,

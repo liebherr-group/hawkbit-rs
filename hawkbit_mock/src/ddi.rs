@@ -651,6 +651,25 @@ impl Target {
         self.with_ws(|ws| ws.duplicates())
     }
 
+    /// Whether the latest connection of the client to the stream uses the CBOR encoding.
+    #[cfg(feature = "websocket")]
+    pub fn ws_is_cbor(&self) -> bool {
+        self.with_ws(|ws| ws.is_cbor())
+    }
+
+    /// Announce to new stream connections that files of at most `max_size` bytes per message can be
+    /// uploaded. The uploads are applied as described in `doc/ddi-feedbackUpload.md`.
+    #[cfg(feature = "ddi-ext")]
+    pub fn ws_enable_upload(&self, max_size: u64) {
+        self.with_ws(|ws| ws.enable_upload(max_size));
+    }
+
+    /// The content of a file uploaded over the stream to the action.
+    #[cfg(feature = "ddi-ext")]
+    pub fn ws_uploaded_file(&self, action: &str, file_name: &str) -> Option<Vec<u8>> {
+        self.with_ws(|ws| ws.file(action, file_name))
+    }
+
     /// Configure the server to expect deployment feedback from the target.
     /// One can then check the feedback has actually been received using
     /// `hits()` on the returned object.
@@ -720,6 +739,53 @@ impl Target {
                 ))
                 .is_true(body_includes(expected))
                 .is_true(has_timestamp_and_no_id);
+
+            match &self.client_auth {
+                ClientAuthorization::None => { /* do not require Authorization header */ }
+                ClientAuthorization::TargetToken(key) => {
+                    when.header("Authorization", format!("TargetToken {}", key));
+                }
+                ClientAuthorization::GatewayToken(key) => {
+                    when.header("Authorization", format!("GatewayToken {}", key));
+                }
+            };
+
+            then.status(200);
+        })
+    }
+
+    /// Configure the server to expect a file uploaded by the target for the deployment
+    /// (DDI feedback upload extension), see `doc/ddi-feedbackUpload.md`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use hawkbit_mock::ddi::ServerBuilder;
+    ///
+    /// let server = ServerBuilder::default().build();
+    /// let target = server.add_target("Target1");
+    /// let mock = target.expect_feedback_upload("10", "update.log", "text/plain", b"done");
+    /// assert_eq!(mock.calls(), 0);
+    /// ```
+    #[cfg(feature = "ddi-ext")]
+    pub fn expect_feedback_upload(
+        &self,
+        deployment_id: &str,
+        file_name: &str,
+        content_type: &str,
+        content: &[u8],
+    ) -> Mock<'_> {
+        let content = content.to_vec();
+
+        self.server.mock(|when, then| {
+            let when = when
+                .method(PUT)
+                .path(format!(
+                    "/{}/controller/v1/{}/deploymentBase/{}/feedback/{}",
+                    self.tenant, self.name, deployment_id, file_name
+                ))
+                .header("Content-Type", content_type)
+                .is_true(move |request| request.body_ref() == content.as_slice());
 
             match &self.client_auth {
                 ClientAuthorization::None => { /* do not require Authorization header */ }
