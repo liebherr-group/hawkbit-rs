@@ -81,7 +81,11 @@ Unknown envelope fields MUST be ignored. Unknown message types MUST be ignored b
 
 ### 4.1 Model
 
-Server-to-device messages are state snapshots. The server never retransmits them within a connection (TCP gives ordering). After every (re)connect it pushes the current state again (section 6.2). Devices MUST handle repeated snapshots idempotently, keyed by action `id`.
+Server-to-device messages are state snapshots. The server MAY retransmit state
+snapshots. The device MAY ask the server to push the current state again using
+a `poll` message. After every (re)connect the server pushes the current state
+again (section 6.2). Devices MUST handle repeated snapshots idempotently, keyed
+by action `id`.
 
 Device-to-server messages (feedback and so on) are events and MUST NOT be lost. They are numbered, buffered by the device until acknowledged, and replayed after a reconnect.
 
@@ -138,6 +142,7 @@ Bodies use the DDI schemas, except that `_links` are removed from action-level o
 | `installedBase` | `ddi:DdiAssignedVersion` | none | Report an offline-installed version. |
 | `feedbackUpload` | `{ "fileName": string, "contentType": string, "data": binary, "offset"?: uint }` | `action` | Attach a file to an action, see [ddi-feedbackUpload.md](ddi-feedbackUpload.md). `offset` (bytes, default 0) is the position of `data` in the file: 0 replaces the file, a larger value appends. `data` is a base64 string (RFC 4648, standard alphabet, padded) in `ddi-ws.v1+json` and a byte string in `ddi-ws.v1+cbor`. Only if the server advertised `stream.maxUploadSize`. |
 | `autoConfirm` | `{ "active": bool, "initiator"?: string, "remark"?: string }` | none | Activate or deactivate auto-confirmation (the REST `activateAutoConfirm` and `deactivateAutoConfirm`). |
+| `poll` | none | none | Ask the server to (re)send all pending requests. |
 | `ping` | none (envelope `ack`) | none | Heartbeat. |
 
 `feedback.body.timestamp` (epoch milliseconds) MUST be set when the event happened, not when it was sent, so buffered replays keep their real time.

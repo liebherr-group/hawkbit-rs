@@ -157,6 +157,7 @@ impl ServerEvent {
             | MessageType::FeedbackUpload
             | MessageType::CancelFeedback
             | MessageType::ConfirmationFeedback
+            | MessageType::Poll
             | MessageType::Unknown => return None,
         };
         Some(event)
@@ -219,6 +220,7 @@ pub(crate) enum MessageType {
     FeedbackUpload,
     CancelFeedback,
     ConfirmationFeedback,
+    Poll,
     #[serde(other)]
     Unknown,
 }
@@ -324,6 +326,21 @@ impl SharedStore {
         if let Some(tx) = &self.lock().tx {
             let _ = tx.send(Envelope {
                 kind: MessageType::Ping,
+                seq: None,
+                // filled in by the connection
+                ack: None,
+                reference: None,
+                action: None,
+                body: None,
+            });
+        }
+    }
+
+    /// Poll the server now, so it (re)sends all pending requests.
+    pub(crate) fn poll(&self) {
+        if let Some(tx) = &self.lock().tx {
+            let _ = tx.send(Envelope {
+                kind: MessageType::Poll,
                 seq: None,
                 // filled in by the connection
                 ack: None,

@@ -183,6 +183,12 @@ impl Client {
         Ok(session.has_next())
     }
 
+    /// Ask the server to (re)send all pending requests.
+    #[cfg(feature = "websocket")]
+    pub fn poll_ws(&self) {
+        self.client.store().poll();
+    }
+
     #[cfg(feature = "websocket")]
     async fn get_session(&self) -> Result<MutexGuard<'_, Option<Session>>, Error> {
         let ws = self.client.ws();
