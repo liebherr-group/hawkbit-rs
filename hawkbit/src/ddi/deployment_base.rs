@@ -41,7 +41,7 @@ fn file_size(metadata: &std::fs::Metadata) -> u64 {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// A pending update whose details have not been retrieved yet.
 ///
 /// Call [`UpdatePreFetch::fetch()`] to retrieve the details from server.
@@ -50,7 +50,7 @@ pub struct UpdatePreFetch {
     inner: PreFetchInner,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum PreFetchInner {
     Rest {
         url: String,
