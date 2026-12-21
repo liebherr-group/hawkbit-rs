@@ -13,6 +13,8 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
+#[cfg(feature = "websocket")]
+use tokio::sync::MutexGuard;
 use url::Url;
 
 use crate::ddi::poll;
@@ -148,6 +150,41 @@ impl Client {
     /// This method is cancel safe.
     #[cfg(feature = "websocket")]
     pub async fn wait_for_update(&self) -> Result<ServerEvent, Error> {
+        let mut guard = self.get_session().await?;
+        let Some(session) = guard.as_mut() else {
+            return Err(WebsocketError::StreamClosed(None).into());
+        };
+
+        loop {
+            match session.next().await {
+                Ok(message) => {
+                    let event = ServerEvent::from_message(message, self.client.clone());
+                    if let Some(event) = event {
+                        return Ok(event);
+                    }
+                }
+                Err(e) => {
+                    *guard = None;
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+
+    /// Check if there is an event available from the server over the WebSocket
+    /// stream. If this returns true, a call to [`Client::wait_for_update`] will
+    /// not block.
+    #[cfg(feature = "websocket")]
+    pub async fn has_event(&self) -> Result<bool, Error> {
+        let mut guard = self.get_session().await?;
+        let Some(session) = guard.as_mut() else {
+            return Ok(false);
+        };
+        Ok(session.has_next())
+    }
+
+    #[cfg(feature = "websocket")]
+    async fn get_session(&self) -> Result<MutexGuard<'_, Option<Session>>, Error> {
         let ws = self.client.ws();
         let mut guard = ws.session.lock().await;
 
@@ -168,24 +205,7 @@ impl Client {
             *guard = Some(session);
         }
 
-        let Some(session) = guard.as_mut() else {
-            return Err(WebsocketError::StreamClosed(None).into());
-        };
-
-        loop {
-            match session.next().await {
-                Ok(message) => {
-                    let event = ServerEvent::from_message(message, self.client.clone());
-                    if let Some(event) = event {
-                        return Ok(event);
-                    }
-                }
-                Err(e) => {
-                    *guard = None;
-                    return Err(e.into());
-                }
-            }
-        }
+        Ok(guard)
     }
 }
 

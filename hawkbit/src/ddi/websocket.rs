@@ -563,6 +563,10 @@ impl Session {
             .await
             .unwrap_or(Err(WebsocketError::StreamClosed(None)))
     }
+
+    pub(crate) fn has_next(&self) -> bool {
+        !self.events.is_empty()
+    }
 }
 
 async fn run<S>(
