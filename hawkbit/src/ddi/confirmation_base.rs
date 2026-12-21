@@ -10,7 +10,7 @@ use crate::ddi::transport::{decode, Transport};
 #[cfg(feature = "websocket")]
 use crate::ddi::websocket::ServerMessage;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// A pending confirmation whose details have not been retrieved yet.
 ///
 /// Call [`ConfirmationRequest::update_info()`] to retrieve the details from server.
@@ -19,7 +19,7 @@ pub struct ConfirmationRequest {
     inner: Inner,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Inner {
     Rest {
         url: String,
@@ -51,7 +51,7 @@ impl ConfirmationRequest {
     /// # Arguments
     /// * `code`: optional individual status code.
     /// * `details`: list of details message information.
-    pub async fn confirm(self, code: Option<i32>, details: Vec<&str>) -> Result<(), Error> {
+    pub async fn confirm(&self, code: Option<i32>, details: Vec<&str>) -> Result<(), Error> {
         self.send_feedback(ConfirmationResponse::Confirmed, code, details)
             .await
     }
@@ -61,13 +61,13 @@ impl ConfirmationRequest {
     /// # Arguments
     /// * `code`: optional individual status code.
     /// * `details`: list of details message information.
-    pub async fn decline(self, code: Option<i32>, details: Vec<&str>) -> Result<(), Error> {
+    pub async fn decline(&self, code: Option<i32>, details: Vec<&str>) -> Result<(), Error> {
         self.send_feedback(ConfirmationResponse::Denied, code, details)
             .await
     }
 
     async fn send_feedback(
-        self,
+        &self,
         response: ConfirmationResponse,
         code: Option<i32>,
         details: Vec<&str>,

@@ -164,7 +164,7 @@ impl ServerEvent {
 }
 
 /// A message pushed by the server.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ServerMessage {
     kind: MessageType,
     // sequence number of the message in its connection, used to answer it
